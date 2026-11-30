@@ -67,13 +67,17 @@ fn valid_name(name: &str) -> bool {
 /// Only identifiers separated by dots are accepted: no method calls or
 /// arbitrary compile-time string evaluation in a format placeholder.
 fn capture_path(path: &str) -> Option<Expr> {
-    let mut segments=path.split('.');
-    let first=segments.next()?;
-    if !valid_name(first) {return None;}
-    let mut value=Expr::Var(first.into());
+    let mut segments = path.split('.');
+    let first = segments.next()?;
+    if !valid_name(first) {
+        return None;
+    }
+    let mut value = Expr::Var(first.into());
     for segment in segments {
-        if !valid_name(segment) {return None;}
-        value=Expr::Field(Box::new(value),segment.into());
+        if !valid_name(segment) {
+            return None;
+        }
+        value = Expr::Field(Box::new(value), segment.into());
     }
     Some(value)
 }
@@ -82,7 +86,15 @@ fn write_text(text: &str, stderr: bool) -> Stmt {
     Stmt::Expr(Expr::Call(
         "std::io::write_fd".into(),
         vec![
-            Expr::Call(if stderr { "std::io::stderr_descriptor" } else { "std::io::stdout_descriptor" }.into(), vec![]),
+            Expr::Call(
+                if stderr {
+                    "std::io::stderr_descriptor"
+                } else {
+                    "std::io::stdout_descriptor"
+                }
+                .into(),
+                vec![],
+            ),
             quoted(text),
         ],
     ))
@@ -123,10 +135,18 @@ fn expand_output(
     }
     let Expr::Str(raw_format) = &arguments[0] else {
         if arguments.len() == 1 && name != "format" {
-            let mut output = vec![Stmt::Expr(Expr::Call(WRITE_VALUE.into(), vec![
-                arguments[0].clone(), Expr::Int("-1".into()), Expr::Bool(false), Expr::Bool(stderr),
-            ]))];
-            if newline { output.push(write_text("\n",stderr)); }
+            let mut output = vec![Stmt::Expr(Expr::Call(
+                WRITE_VALUE.into(),
+                vec![
+                    arguments[0].clone(),
+                    Expr::Int("-1".into()),
+                    Expr::Bool(false),
+                    Expr::Bool(stderr),
+                ],
+            ))];
+            if newline {
+                output.push(write_text("\n", stderr));
+            }
             return Ok(output);
         }
         return Err(format!("error[NOVA-FMT001]: `{name}!` requires a compile-time string literal for interpolation; pass a single typed value for generic printing"));
@@ -191,7 +211,7 @@ fn expand_output(
                     })?;
                     used_positional += 1;
                     value.clone()
-                } else if let Some(value)=capture_path(binding) {
+                } else if let Some(value) = capture_path(binding) {
                     value
                 } else {
                     return Err(format!(
@@ -262,12 +282,12 @@ mod tests {
     }
     #[test]
     fn nested_named_capture_uses_typed_field_ast() {
-        let statements=literal("\"User: {user.profile.name}\"",vec![]).unwrap();
+        let statements = literal("\"User: {user.profile.name}\"", vec![]).unwrap();
         assert!(matches!(&statements[1],Stmt::Expr(Expr::Call(name,values))
             if name==WRITE_VALUE && matches!(&values[0],Expr::Field(owner,field)
                 if field=="name" && matches!(owner.as_ref(),Expr::Field(_,inner) if inner=="profile"))));
-        let error=literal("\"{user..name}\"",vec![]).unwrap_err();
-        assert!(error.contains("NOVA-FMT004"),"{error}");
+        let error = literal("\"{user..name}\"", vec![]).unwrap_err();
+        assert!(error.contains("NOVA-FMT004"), "{error}");
     }
 
     #[test]
@@ -277,9 +297,10 @@ mod tests {
     }
     #[test]
     fn generic_println_accepts_typed_expression_once() {
-        let items=expand("println", &[Expr::Call("read_value".into(),vec![])])
-            .unwrap().unwrap();
-        assert_eq!(items.len(),2);
+        let items = expand("println", &[Expr::Call("read_value".into(), vec![])])
+            .unwrap()
+            .unwrap();
+        assert_eq!(items.len(), 2);
         assert!(matches!(&items[0],Stmt::Expr(Expr::Call(name,arguments))
             if name=="std::old::io::print" && arguments.len()==1
                 && matches!(&arguments[0],Expr::Call(callee,_) if callee=="read_value")));
@@ -287,9 +308,13 @@ mod tests {
     }
     #[test]
     fn formatting_still_requires_literal_for_multiple_arguments() {
-        let error=expand("println", &[Expr::Var("template".into()),Expr::Int("1".into())])
-            .unwrap().unwrap_err();
-        assert!(error.contains("NOVA-FMT001"),"{error}");
+        let error = expand(
+            "println",
+            &[Expr::Var("template".into()), Expr::Int("1".into())],
+        )
+        .unwrap()
+        .unwrap_err();
+        assert!(error.contains("NOVA-FMT001"), "{error}");
     }
     #[test]
     fn malformed_formats_are_compile_errors() {

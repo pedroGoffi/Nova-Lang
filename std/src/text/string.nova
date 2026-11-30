@@ -5,6 +5,7 @@ use std::core::types::Size;
 use std::core::value::Clone;
 use std::core::value::Eq;
 use std::core::value::Display;
+use std::core::value::Hash;
 use std::serialization::traits::Serialize;
 use std::serialization::traits::Deserialize;
 use std::text::traits::Appendable;
@@ -210,6 +211,17 @@ pub fn as_text(value: &String) -> str {
     return unsafe { core::borrow((*value).data as Size) };
 }
 
+// String comparison for borrowed text. Callers do not need to work with
+// raw C-string pointers just to compare command-line names or text values.
+pub fn equals_text(left: str, right: str) -> bool {
+    // The unsafe boundary is centralized in the text abstraction; callers
+    // compare ordinary `str` values without manipulating raw pointers.
+    unsafe { return std::text::cstr::equals(
+        core::address(left) as (*const u8),
+        core::address(right) as (*const u8)
+    ); }
+}
+
 // Compiler lowering helpers for format!. They are ordinary std functions;
 // format! only selects them according to the statically known value type.
 pub fn format_add_text(base: String, value: str) -> String {
@@ -317,6 +329,10 @@ impl Eq for String {
     fn equals(self: &String, other: &String) -> bool {
         return self.eq_ref(other);
     }
+}
+
+impl Hash for String {
+    fn hash(self: &String) -> Size { return std::collections::hash::text(self.as_str()); }
 }
 
 impl Clone for String {

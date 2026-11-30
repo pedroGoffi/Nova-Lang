@@ -1,0 +1,47 @@
+use std::collections::vec::Vec;
+use std::core::types::Size;
+use std::text::string::String;
+
+pub struct FileId { pub index: Size }
+pub struct Span { pub file: FileId, pub start: Size, pub end: Size }
+impl Span {
+    static fn new(file: FileId, start: Size, end: Size) -> Self {
+        return new Span { file: file, start: start, end: end };
+    }
+    fn len(self: &Span) -> Size { if self.end < self.start { return 0; } return self.end - self.start; }
+    fn contains(self: &Span, offset: Size) -> bool { return offset >= self.start && offset < self.end; }
+}
+
+pub class LineMap { starts: Vec<Size> }
+impl LineMap {
+    static fn from(source: &String) -> Self {
+        let mut starts = Vec::new::<Size>(); starts.push(0);
+        let mut index: Size = 0;
+        while index < source.len() {
+            if source.byte_at(index) == 10 { starts.push(index + 1); }
+            index += 1;
+        }
+        return new LineMap { starts: starts };
+    }
+    fn line_count(self: &LineMap) -> Size { return self.starts.len(); }
+    fn line_at(self: &LineMap, offset: Size) -> Size {
+        let mut line: Size = 0;
+        while line + 1 < self.starts.len() && self.starts.get((line + 1) as i64) <= offset { line += 1; }
+        return line;
+    }
+}
+
+pub class SourceFile { pub id: FileId, pub name: String, pub text: String, pub lines: LineMap }
+pub class SourceMap { files: Vec<SourceFile> }
+impl SourceMap {
+    static fn new() -> Self { return new SourceMap { files: Vec::new::<SourceFile>() }; }
+    fn add(self: &mut SourceMap, name: str, text: str) -> FileId {
+        let id = new FileId { index: self.files.len() };
+        let owned = String::from(text);
+        let lines = LineMap::from(&owned);
+        self.files.push(new SourceFile { id: id, name: String::from(name), text: owned, lines: lines });
+        return id;
+    }
+    fn get(self: &SourceMap, id: FileId) -> &SourceFile { return self.files.get_ref(id.index as i64); }
+    fn len(self: &SourceMap) -> Size { return self.files.len(); }
+}

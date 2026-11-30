@@ -1,7 +1,9 @@
 //! `for element in collection` lowering for user-defined iterable structs.
 //!
-//! Protocol: collection.begin() -> Cursor, collection.end() -> Cursor;
-//! cursor.equals(end) -> bool; cursor.value() -> T; cursor.next() -> Cursor.
+//! The canonical protocol is the Nova-declared `#[builtin(iterator)]` trait:
+//! `next(&mut self) -> Option<Item>`.  The compiler only supplies control-flow
+//! lowering; method and associated-type checking remains in the normal trait
+//! and surface-type infrastructure.
 //! This is an AST transform: no iterable-specific runtime, hidden integer IDs,
 //! or special-purpose LLVM opcodes. Range iteration continues to use `a..b`.
 use crate::ast::{self, Expr, Item, Stmt, UnaryOp};
@@ -10,11 +12,15 @@ use std::collections::HashMap;
 #[derive(Default)]
 struct IteratorLowerer {
     next_id: usize,
-    protocol: HashMap<String,String>,
+    protocol: HashMap<String, String>,
+    trait_iterator: bool,
 }
 impl IteratorLowerer {
-    fn method(&self,key:&str,default:&str)->String {
-        self.protocol.get(key).cloned().unwrap_or_else(||default.into())
+    fn method(&self, key: &str, default: &str) -> String {
+        self.protocol
+            .get(key)
+            .cloned()
+            .unwrap_or_else(|| default.into())
     }
 }
 impl IteratorLowerer {
@@ -26,12 +32,12 @@ impl IteratorLowerer {
         result
     }
 
-    fn advance(&self,cursor_name: &str) -> Stmt {
+    fn advance(&self, cursor_name: &str) -> Stmt {
         Stmt::Set {
             name: cursor_name.into(),
             value: Expr::MethodCall(
                 Box::new(Expr::Var(cursor_name.into())),
-                self.method("foreach_advance","next"),
+                self.method("foreach_advance", "next"),
                 vec![],
                 vec![],
             ),
@@ -39,9 +45,11 @@ impl IteratorLowerer {
     }
 
     // Rewrite only `continue` referring to THIS foreach, not nested loops.
-    fn continue_with_advance(&self,statement: Stmt, cursor_name: &str) -> Vec<Stmt> {
+    fn continue_with_advance(&self, statement: Stmt, cursor_name: &str) -> Vec<Stmt> {
         match statement {
-            Stmt::Continue => vec![self.advance(cursor_name), Stmt::Continue],
+            Stmt::Continue if !self.trait_iterator => {
+                vec![self.advance(cursor_name), Stmt::Continue]
+            }
             Stmt::If {
                 condition,
                 then_body,
@@ -102,7 +110,7 @@ impl IteratorLowerer {
                     _ => (
                         Some(Stmt::Let {
                             name: collection_name.clone(),
-                            mutable: false,
+                            mutable: self.trait_iterator,
                             ty: None,
                             init: iterable.clone(),
                             defer: None,
@@ -112,21 +120,24 @@ impl IteratorLowerer {
                 };
                 let cursor_ref = Expr::Var(cursor_name.clone());
                 let end_ref = Expr::Var(end_name.clone());
+                let value_method = self.method("foreach_value", "value");
                 let make_call = |receiver: Expr, method: &str, args: Vec<Expr>| {
                     Expr::MethodCall(Box::new(receiver), method.into(), args, vec![])
                 };
 
-                let mut loop_body = vec![Stmt::Let {
+                let mut legacy_loop_body = vec![Stmt::Let {
                     name: name.clone(),
                     mutable: false,
                     ty: None,
-                    init: make_call(cursor_ref.clone(), &self.method("foreach_value","value"), vec![]),
+                    init: make_call(cursor_ref.clone(), &value_method, vec![]),
                     defer: None,
                 }];
                 for nested in self.statement_list(body) {
-                    loop_body.extend(self.continue_with_advance(nested, &cursor_name));
+                    legacy_loop_body.extend(self.continue_with_advance(nested, &cursor_name));
                 }
-                loop_body.push(self.advance(&cursor_name));
+                if !self.trait_iterator {
+                    legacy_loop_body.push(self.advance(&cursor_name));
+                }
 
                 let mut lowering = Vec::new();
                 if let Some(source) = source_definition {
@@ -134,25 +145,52 @@ impl IteratorLowerer {
                 }
                 lowering.extend(vec![
                     Stmt::Let {
-                        name: end_name,
-                        mutable: false,
-                        ty: None,
-                        init: make_call(collection_ref.clone(), &self.method("foreach_end","end"), vec![]),
-                        defer: None,
-                    },
-                    Stmt::Let {
                         name: cursor_name,
                         mutable: true,
                         ty: None,
-                        init: make_call(collection_ref, &self.method("foreach_begin","begin"), vec![]),
+                        init: if self.trait_iterator {
+                            collection_ref
+                        } else {
+                            make_call(
+                                collection_ref,
+                                &self.method("foreach_begin", "begin"),
+                                vec![],
+                            )
+                        },
                         defer: None,
                     },
-                    Stmt::While {
-                        condition: Expr::Unary(
-                            UnaryOp::Not,
-                            Box::new(make_call(cursor_ref, &self.method("foreach_equals","equals"), vec![end_ref])),
-                        ),
-                        body: loop_body,
+                    if self.trait_iterator {
+                        Stmt::Loop(vec![Stmt::Match {
+                            value: make_call(cursor_ref.clone(), "next", vec![]),
+                            arms: vec![
+                                ast::MatchArm {
+                                    pattern: ast::Pattern::Variant {
+                                        path: "Some".into(),
+                                        bindings: vec![name.clone()],
+                                    },
+                                    body: self.statement_list(body),
+                                },
+                                ast::MatchArm {
+                                    pattern: ast::Pattern::Variant {
+                                        path: "None".into(),
+                                        bindings: vec![],
+                                    },
+                                    body: vec![Stmt::Break],
+                                },
+                            ],
+                        }])
+                    } else {
+                        Stmt::While {
+                            condition: Expr::Unary(
+                                UnaryOp::Not,
+                                Box::new(make_call(
+                                    cursor_ref.clone(),
+                                    &self.method("foreach_equals", "equals"),
+                                    vec![end_ref],
+                                )),
+                            ),
+                            body: legacy_loop_body,
+                        }
                     },
                 ]);
                 // An explicit lexical scope prevents generated locals escaping
@@ -235,15 +273,24 @@ impl IteratorLowerer {
 pub fn desugar(program: &ast::Program) -> ast::Program {
     // Meta is already checked by the surface pipeline. Standalone parser
     // unit tests use the legacy names when there are no language items.
-    let mut lowerer=IteratorLowerer::default();
-    if let Ok(registry)=crate::meta::Registry::collect(program) {
-        for key in ["foreach_begin","foreach_end","foreach_equals","foreach_value","foreach_advance"] {
-            if let Some(method)=registry.protocol_method(key) {
-                lowerer.protocol.insert(key.into(),method.into());
+    let mut lowerer = IteratorLowerer::default();
+    if let Ok(registry) = crate::meta::Registry::collect(program) {
+        lowerer.trait_iterator = registry.has_builtin("iterator");
+        for key in [
+            "foreach_begin",
+            "foreach_end",
+            "foreach_equals",
+            "foreach_value",
+            "foreach_advance",
+        ] {
+            if let Some(method) = registry.protocol_method(key) {
+                lowerer.protocol.insert(key.into(), method.into());
             }
         }
     }
-    ast::Program {items: lowerer.items(&program.items)}
+    ast::Program {
+        items: lowerer.items(&program.items),
+    }
 }
 
 #[cfg(test)]
@@ -256,9 +303,22 @@ mod tests {
     #[test]
     fn protocol_method_name_is_defined_in_nova() {
         let program=desugared("#[meta_protocol(foreach_advance, advance)] trait Advance {fn advance(self:Self)->Self;} fn test()->i32 {for x in values {}return 0;}");
-        let debug=format!("{program:?}");
-        assert!(debug.contains("advance"),"{debug}");
-        assert!(!debug.contains("\"next\""),"{debug}");
+        let debug = format!("{program:?}");
+        assert!(debug.contains("advance"), "{debug}");
+        assert!(!debug.contains("\"next\""), "{debug}");
+    }
+
+    #[test]
+    fn builtin_iterator_trait_matches_next_option() {
+        let program = desugared(
+            "#[builtin(iterator)] trait Iterator {type Item; fn next(self:&mut Self)->Option<Self::Item>;} fn test()->i32 {for x in values {}return 0;}"
+        );
+        let debug = format!("{program:?}");
+        assert!(debug.contains("next"), "{debug}");
+        assert!(debug.contains("Some"), "{debug}");
+        assert!(debug.contains("None"), "{debug}");
+        assert!(!debug.contains("has_next"), "{debug}");
+        assert!(!debug.contains("foreach_begin"), "{debug}");
     }
     #[test]
     fn foreach_uses_cursor_protocol_and_is_scoped() {

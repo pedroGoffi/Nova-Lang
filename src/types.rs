@@ -48,12 +48,14 @@ pub(crate) fn is_primitive_type_name(name: &str) -> bool {
 /// show `namespace::Type<arg1, arg2>` instead of leaking that ABI encoding.
 pub(crate) fn display_type_name(name: &str) -> String {
     const SCALARS: &[&str] = &[
-        "unit", "bool", "char", "str", "i8", "i16", "i32", "i64", "i128",
-        "u8", "u16", "u32", "u64", "u128", "isize", "usize", "f32", "f64",
+        "unit", "bool", "char", "str", "i8", "i16", "i32", "i64", "i128", "u8", "u16", "u32",
+        "u64", "u128", "isize", "usize", "f32", "f64",
     ];
     let parts = name.split("__").collect::<Vec<_>>();
     let Some(type_index) = parts.iter().position(|part| {
-        part.chars().next().is_some_and(|character| character.is_uppercase())
+        part.chars()
+            .next()
+            .is_some_and(|character| character.is_uppercase())
     }) else {
         return name.replace("__", "::");
     };
@@ -70,11 +72,19 @@ pub(crate) fn display_type_name(name: &str) -> String {
                 arguments.push(current.join("::"));
                 current.clear();
             }
-            arguments.push(if *part == "unit" { "()".into() } else { (*part).to_owned() });
+            arguments.push(if *part == "unit" {
+                "()".into()
+            } else {
+                (*part).to_owned()
+            });
             continue;
         }
         current.push(*part);
-        if part.chars().next().is_some_and(|character| character.is_uppercase()) {
+        if part
+            .chars()
+            .next()
+            .is_some_and(|character| character.is_uppercase())
+        {
             arguments.push(current.join("::"));
             current.clear();
         }
@@ -93,12 +103,29 @@ pub(crate) fn display_type_name(name: &str) -> String {
 pub enum TypeKind {
     Primitive(Primitive),
     Struct(StructId),
-    Array { element: TypeId, len: usize },
-    Pointer { element: TypeId, mutable: bool },
-    Reference { element: TypeId, mutable: bool },
-    Function { params: Vec<TypeId>, result: TypeId },
+    Array {
+        element: TypeId,
+        len: usize,
+    },
+    Slice {
+        element: TypeId,
+    },
+    Pointer {
+        element: TypeId,
+        mutable: bool,
+    },
+    Reference {
+        element: TypeId,
+        mutable: bool,
+    },
+    Function {
+        params: Vec<TypeId>,
+        result: TypeId,
+    },
     /// A two-word fat pointer: concrete data pointer plus trait vtable pointer.
-    TraitObject { trait_name: String },
+    TraitObject {
+        trait_name: String,
+    },
 }
 #[derive(Debug, Clone)]
 pub struct Field {
@@ -152,6 +179,9 @@ impl Types {
     }
     pub fn kind(&self, id: TypeId) -> TypeKind {
         self.kinds[id].clone()
+    }
+    pub fn find(&self, kind: &TypeKind) -> Option<TypeId> {
+        self.interned.get(kind).copied()
     }
     pub fn named(&self, name: &str) -> Option<TypeId> {
         self.names.get(name).copied()
@@ -236,6 +266,13 @@ impl Types {
                 }
                 Ok(self.intern(TypeKind::Array { element, len: *len }))
             }
+            TypeRef::Slice(inner) => {
+                let element = self.resolve(inner)?;
+                if element == self.unit() {
+                    return Err("unit slice elements are unsupported".into());
+                }
+                Ok(self.intern(TypeKind::Slice { element }))
+            }
             TypeRef::Pointer { mutable, inner } => {
                 let element = self.resolve(inner)?;
                 Ok(self.intern(TypeKind::Pointer {
@@ -262,6 +299,7 @@ impl Types {
         match self.kind(ty) {
             TypeKind::Reference { .. } => true,
             TypeKind::Array { element, .. } => self.contains_borrow(element),
+            TypeKind::Slice { .. } => false,
             TypeKind::TraitObject { .. } => false,
             _ => false,
         }
@@ -279,6 +317,7 @@ impl Types {
             },
             TypeKind::Struct(s) => display_type_name(&self.structs[s].name),
             TypeKind::Array { element, len } => format!("[{}; {len}]", self.display(element)),
+            TypeKind::Slice { element } => format!("[{}]", self.display(element)),
             TypeKind::TraitObject { trait_name } => format!("dyn {trait_name}"),
             TypeKind::Pointer { element, mutable } => format!(
                 "*{} {}",
@@ -314,6 +353,7 @@ impl Types {
             },
             TypeKind::Struct(s) => format!("%struct.{}", self.structs[s].name),
             TypeKind::Array { element, len } => format!("[{len} x {}]", self.llvm(element)),
+            TypeKind::Slice { .. } => "{ ptr, i64 }".into(),
             TypeKind::Pointer { .. } | TypeKind::Reference { .. } | TypeKind::Function { .. } => {
                 "ptr".into()
             }
@@ -324,7 +364,11 @@ impl Types {
     /// field of an aggregate. Unit occupies no bytes in a struct/enum.
     /// The empty aggregate is first-class and preserves field indices.
     pub fn llvm_field(&self, id: TypeId) -> String {
-        if id == self.unit() { "{}".into() } else { self.llvm(id) }
+        if id == self.unit() {
+            "{}".into()
+        } else {
+            self.llvm(id)
+        }
     }
     pub fn integer(&self, ty: TypeId) -> Option<(u8, bool)> {
         match self.kind(ty) {
@@ -408,6 +452,7 @@ impl Types {
                     stack.pop();
                 }
                 TypeKind::Array { element, .. } => visit(types, element, stack)?,
+                TypeKind::Slice { .. } => {}
                 TypeKind::Pointer { .. }
                 | TypeKind::Reference { .. }
                 | TypeKind::Function { .. }
@@ -450,22 +495,25 @@ mod intern_tests {
     #[test]
     fn unit_payload_is_zero_sized_in_llvm_aggregate() {
         let mut types = Types::new();
-        let sid = types.register_struct("UnitEnvelope", false, false, false, false).unwrap();
+        let sid = types
+            .register_struct("UnitEnvelope", false, false, false, false)
+            .unwrap();
         let unit = types.unit();
         let number = types.i64();
         types.structs[sid].fields.push(super::Field {
-            name: "empty".into(), ty: unit,
+            name: "empty".into(),
+            ty: unit,
         });
         types.structs[sid].fields.push(super::Field {
-            name: "number".into(), ty: number,
+            name: "number".into(),
+            ty: number,
         });
         assert_eq!(types.llvm(types.unit()), "void");
         assert_eq!(types.llvm_field(types.unit()), "{}");
-        assert!(types.llvm_declarations().contains(
-            "%struct.UnitEnvelope = type { {}, i64 }"
-        ));
+        assert!(types
+            .llvm_declarations()
+            .contains("%struct.UnitEnvelope = type { {}, i64 }"));
     }
-
 }
 
 #[cfg(test)]
@@ -475,7 +523,9 @@ mod readable_type_name_tests {
     #[test]
     fn renders_monomorphized_result_with_qualified_payload_types() {
         assert_eq!(
-            display_type_name("std__error__result__Result__lib__value__JsonValue__lib__parser__JsonParserError"),
+            display_type_name(
+                "std__error__result__Result__lib__value__JsonValue__lib__parser__JsonParserError"
+            ),
             "std::error::result::Result<lib::value::JsonValue, lib::parser::JsonParserError>"
         );
     }
@@ -486,6 +536,9 @@ mod readable_type_name_tests {
             display_type_name("std__core__option__Option__i64"),
             "std::core::option::Option<i64>"
         );
-        assert_eq!(display_type_name("std__core__option__Option__unit"), "std::core::option::Option<()>");
+        assert_eq!(
+            display_type_name("std__core__option__Option__unit"),
+            "std::core::option::Option<()>"
+        );
     }
 }

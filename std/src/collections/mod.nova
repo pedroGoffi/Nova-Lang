@@ -3,8 +3,15 @@
 pub mod vec;
 pub mod list;
 pub mod map;
+pub mod hash_map;
 pub mod set;
+pub mod hash_set;
 pub mod deque;
+pub mod queue;
+pub mod stack;
+pub mod pair;
+pub mod bitset;
+pub mod smallvec;
 pub mod hash;
 pub mod tree;
 pub mod heap;

@@ -25,7 +25,7 @@ fn integration_parser_ignores_comments_but_preserves_slashes_in_strings() {
     let code = r#"
         // Leading comment must not reach LALRPOP.
         fn main() -> i32 {
-            auto url = "https://nova.dev/a//b"; // Trailing comment.
+            let url = "https://nova.dev/a//b"; // Trailing comment.
             return 0;
         }
     "#;
@@ -260,9 +260,9 @@ fn cast_type_delimiters_do_not_conflict_with_comparisons_or_generics() {
         struct Pair<T> { value: T }
         macro wrap(v) => identity::<i64>(v);
         fn main() -> i32 {
-            auto x = 3 as i64;
-            auto y = wrap!(x as (i64));
-            auto z = identity::<i64>(y as i64);
+            let x = 3 as i64;
+            let y = wrap!(x as (i64));
+            let z = identity::<i64>(y as i64);
             let boxed: Pair<i64> = new Pair<i64> { value: z as i64 };
             if (boxed.value as i64) < 7 { return (z as i32) + 1; }
             return 0;
@@ -312,7 +312,7 @@ fn casts_do_not_implicitly_allow_unsafe_narrowing() {
     let src = "fn main()->i32 {let big:i64=100; let little:i32=big; return little;}";
     let ast = grammar::ProgramParser::new().parse(src).unwrap();
     assert!(crate::surface::lower(&ast).is_err());
-    let src = "fn main()->i32 {auto big=100; return big as str;}";
+    let src = "fn main()->i32 {let big=100; return big as str;}";
     let ast = grammar::ProgramParser::new().parse(src).unwrap();
     assert!(crate::surface::lower(&ast).is_err());
 }
@@ -364,7 +364,6 @@ fn class_inline_defer_and_scope_unwind_lower_to_mir() {
     );
 }
 
-
 #[test]
 fn custom_drop_runs_before_fields_and_fields_are_registered_in_reverse_drop_order() {
     use crate::hir::{ExprKind, Stmt};
@@ -400,23 +399,41 @@ fn custom_drop_runs_before_fields_and_fields_are_registered_in_reverse_drop_orde
     let ast = parse_source(src);
     let surface = crate::surface::lower(&ast).unwrap();
     let hir = crate::hir::lower(&surface).unwrap();
-    let drop_fn = hir.functions.iter().find(|f| f.name == "Container__drop")
+    let drop_fn = hir
+        .functions
+        .iter()
+        .find(|f| f.name == "Container__drop")
         .expect("container destructor must be lowered");
 
     // The custom destructor body must execute before member cleanup. The
     // generated field cleanups are registered in declaration order because
     // defer executes in LIFO order, yielding second then first at runtime.
-    let registrations = drop_fn.body.iter().take_while(|stmt| matches!(stmt, Stmt::Defer { .. }))
+    let registrations = drop_fn
+        .body
+        .iter()
+        .take_while(|stmt| matches!(stmt, Stmt::Defer { .. }))
         .collect::<Vec<_>>();
     assert_eq!(registrations.len(), 2, "both owning fields need cleanup");
-    let field_indices = registrations.iter().map(|stmt| {
-        let Stmt::Defer { expr, .. } = stmt else { unreachable!() };
-        let ExprKind::Call(_, args) = &expr.kind else { panic!("field cleanup must call Resource::drop") };
-        let ExprKind::Field(_, index) = &args[0].kind else { panic!("cleanup must target a field") };
-        *index
-    }).collect::<Vec<_>>();
-    assert_eq!(field_indices, vec![0, 1],
-        "LIFO cleanup registration must destroy field 1 before field 0");
+    let field_indices = registrations
+        .iter()
+        .map(|stmt| {
+            let Stmt::Defer { expr, .. } = stmt else {
+                unreachable!()
+            };
+            let ExprKind::Call(_, args) = &expr.kind else {
+                panic!("field cleanup must call Resource::drop")
+            };
+            let ExprKind::Field(_, index) = &args[0].kind else {
+                panic!("cleanup must target a field")
+            };
+            *index
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(
+        field_indices,
+        vec![0, 1],
+        "LIFO cleanup registration must destroy field 1 before field 0"
+    );
 
     // The user-authored body follows the cleanup registrations. MIR executes
     // it first, then unwinds the registered field cleanups on return.
@@ -444,13 +461,19 @@ fn partial_move_of_owning_struct_field_uses_independent_drop_flags() {
     "#;
     let ast = parse_source(src);
     let surface = crate::surface::lower(&ast).unwrap();
-    let typed = crate::hir::lower(&surface).expect("moving one owning field must preserve its siblings");
+    let typed =
+        crate::hir::lower(&surface).expect("moving one owning field must preserve its siblings");
     let main = typed.functions.iter().find(|f| f.name == "main").unwrap();
     assert!(main.body.iter().any(|stmt| matches!(stmt, Stmt::Expr(Expr { kind: ExprKind::Call(_, args), .. }) if args.iter().any(|arg| matches!(&arg.kind, ExprKind::MoveField { .. })))));
     let mir = crate::mir::lower(&typed).expect("field moves must lower to MIR");
     let main_mir = mir.functions.iter().find(|f| f.name == "main").unwrap();
-    assert!(main_mir.blocks.iter().any(|block| matches!(block.terminator.as_ref(), Some(crate::mir::Terminator::Branch { .. }))),
-        "remaining field cleanup must be guarded by its independent drop flag");
+    assert!(
+        main_mir.blocks.iter().any(|block| matches!(
+            block.terminator.as_ref(),
+            Some(crate::mir::Terminator::Branch { .. })
+        )),
+        "remaining field cleanup must be guarded by its independent drop flag"
+    );
     assert!(crate::codegen::generate(&mir).contains("Resource__drop"));
 }
 
@@ -492,7 +515,10 @@ fn whole_struct_cannot_move_after_a_partial_field_move() {
     let ast = parse_source(src);
     let surface = crate::surface::lower(&ast).unwrap();
     let error = crate::hir::lower(&surface).unwrap_err();
-    assert!(error.contains("cannot move 'pair' because one or more fields have already been moved"), "{error}");
+    assert!(
+        error.contains("cannot move 'pair' because one or more fields have already been moved"),
+        "{error}"
+    );
 }
 
 #[test]
@@ -533,8 +559,8 @@ fn owning_local_transfer_is_a_move_and_lowers_with_drop_flags() {
         class Owned { value:i32 }
         impl Owned { fn drop(self:Owned)->() {return;} }
         fn main()->i32 {
-            auto first = new Owned {value:3};
-            auto second = first;
+            let first = new Owned {value:3};
+            let second = first;
             return 0;
         }
     "#;
@@ -551,7 +577,7 @@ fn defer_runs_lifo_and_evaluates_return_before_cleanup() {
     let src = r#"
         extern fn tick(n: i32) -> ();
         fn main()->i32 {
-            auto value = 42;
+            let value = 42;
             defer tick(1);
             defer tick(2);
             return value;
@@ -630,7 +656,7 @@ fn inherited_generic_methods_and_struct_templates() {
         }
         struct Extended<T> : Container<T> { extra: i32 }
         fn main() -> i32 {
-            auto obj = new Extended<i32> { content: 11, extra: 30 };
+            let obj = new Extended<i32> { content: 11, extra: 30 };
             return obj.get() + obj.extra - 41;
         }
     "#;
@@ -681,7 +707,7 @@ fn inheriting_drop_is_safe_but_replacing_it_is_rejected() {
         impl Resource {fn drop(self:Resource)->(){return;}}
         class Child : Resource { more:i32 }
         fn main()->i32 {
-            auto child = new Child { token:1, more:2 };
+            let child = new Child { token:1, more:2 };
             return child.more - 2;
         }
     "#;
@@ -731,7 +757,7 @@ fn override_keeps_virtual_contract_for_grandchildren() {
         class Third : Second { z:i32 }
         impl Third { override fn number(self:Third)->i32 {return self.z;} }
         fn main()->i32 {
-            auto v=new Third { x:1, y:2, z:3 };
+            let v=new Third { x:1, y:2, z:3 };
             return v.number() - 3;
         }
     "#;
@@ -1261,7 +1287,8 @@ fn unsafe_pointer_address_roundtrip_survives_surface_and_hir() {
         }
     "#;
     let parsed = parse_source(source);
-    let lowered = crate::surface::lower(&parsed).expect("surface must accept explicit u64 pointer casts");
+    let lowered =
+        crate::surface::lower(&parsed).expect("surface must accept explicit u64 pointer casts");
     let typed = crate::hir::lower(&lowered).expect("unsafe pointer casts must typecheck");
     let mir = crate::mir::lower(&typed).expect("unsafe pointer casts must lower to MIR");
     crate::mir::verify(&mir).expect("pointer casts must preserve typed MIR");
@@ -1271,7 +1298,8 @@ fn unsafe_pointer_address_roundtrip_survives_surface_and_hir() {
 
     // A valid raw-pointer parameter does not authorize an unsafe cast by itself.
     let rejected = parse_source("fn bad(pointer: *mut u8) -> u64 { return pointer as u64; }");
-    let lowered = crate::surface::lower(&rejected).expect("surface checks type shape, not safety context");
+    let lowered =
+        crate::surface::lower(&rejected).expect("surface checks type shape, not safety context");
     let error = crate::hir::lower(&lowered).expect_err("safe pointer-to-address cast must fail");
     assert!(error.contains("unsafe"), "{error}");
 }
@@ -1379,7 +1407,10 @@ fn coroutine_keyword_next_remains_a_legal_struct_field_name() {
 fn typed_async_template_stdlib_is_parseable() {
     for (name, source) in [
         ("std::old::task", include_str!("../std/src/old/task.nova")),
-        ("std::old::generator", include_str!("../std/src/old/generator.nova")),
+        (
+            "std::old::generator",
+            include_str!("../std/src/old/generator.nova"),
+        ),
         ("std::old::coro", include_str!("../std/src/old/coro.nova")),
     ] {
         parses(name, source);
@@ -1412,7 +1443,6 @@ fn async_attribute_parses_then_checks_declared_mode() {
     crate::effects::validate(&program).expect("async marker matches declared mode");
 }
 
-
 #[test]
 fn procedural_macro_comptime_attributes_parse() {
     // Regression: `comptime` is a lexer keyword as well as an attribute name.
@@ -1420,11 +1450,26 @@ fn procedural_macro_comptime_attributes_parse() {
     // loading with NOVA-P001 at `#[comptime]`, before expansion even ran.
     for (name, code) in [
         ("std meta", include_str!("../std/src/meta.nova")),
-        ("proc derive getters", include_str!("../examples/packages/nova_proc_getters_026/src/main.nova")),
-        ("proc attribute", include_str!("../examples/packages/nova_proc_attribute_026/src/main.nova")),
-        ("proc expression", include_str!("../examples/packages/nova_proc_expression_026/src/main.nova")),
-        ("proc invalid", include_str!("../examples/packages/nova_proc_invalid_026/src/main.nova")),
-        ("proc capture invalid", include_str!("../examples/packages/nova_proc_capture_invalid_026/src/main.nova")),
+        (
+            "proc derive getters",
+            include_str!("../examples/packages/nova_proc_getters_026/src/main.nova"),
+        ),
+        (
+            "proc attribute",
+            include_str!("../examples/packages/nova_proc_attribute_026/src/main.nova"),
+        ),
+        (
+            "proc expression",
+            include_str!("../examples/packages/nova_proc_expression_026/src/main.nova"),
+        ),
+        (
+            "proc invalid",
+            include_str!("../examples/packages/nova_proc_invalid_026/src/main.nova"),
+        ),
+        (
+            "proc capture invalid",
+            include_str!("../examples/packages/nova_proc_capture_invalid_026/src/main.nova"),
+        ),
     ] {
         parses(name, code);
     }
@@ -1433,28 +1478,35 @@ fn procedural_macro_comptime_attributes_parse() {
     parses("standalone modifier", "comptime fn value() -> i32 { 42 }");
 }
 
-
 #[test]
 fn meta_protocol_reserved_method_names_parse() {
     // `next` is a unary prefix keyword but is also a legal method name.
     // This must be accepted in attribute *arguments*, without accepting it
     // as a general identifier at the start of an expression.
-    parses("reserved protocol next", r#"
+    parses(
+        "reserved protocol next",
+        r#"
         #[meta_protocol(foreach_advance, next)]
         trait ForeachAdvance { fn next(self: Self) -> Self; }
         #[meta_protocol(task_resume, resume)]
         trait TaskResume { fn resume(self: Self) -> Self; }
         #[meta_protocol(task_join, join)]
         trait TaskJoin { fn join(self: Self) -> Self; }
-    "#);
+    "#,
+    );
     // The STD is the regression fixture: the earlier six tests all stopped
     // in module loading at `foreach_advance, next`.
-    parses("std meta protocol names", include_str!("../std/src/meta.nova"));
+    parses(
+        "std meta protocol names",
+        include_str!("../std/src/meta.nova"),
+    );
 }
 
 #[test]
 fn character_literals_parse_in_all_value_positions() {
-    parses("Unicode char literals and escapes", r#"
+    parses(
+        "Unicode char literals and escapes",
+        r#"
         fn main() -> i32 {
             let a: char = 'A';
             let b: char = 'ç';
@@ -1466,7 +1518,8 @@ fn character_literals_parse_in_all_value_positions() {
             if a == 'A' && b != c && d == '\n' && e == '\'' && f == '\\' { return 0; }
             return g as i32;
         }
-    "#);
+    "#,
+    );
 }
 #[test]
 fn character_decoder_rejects_non_scalars_and_bad_escapes() {
@@ -1476,8 +1529,18 @@ fn character_decoder_rejects_non_scalars_and_bad_escapes() {
     assert_eq!(decode(r"'\u{1F680}'").unwrap(), '🚀');
     assert_eq!(decode(r"'\x41'").unwrap(), 'A');
     assert_eq!(decode(r"'\n'").unwrap(), '\n');
-    for invalid in ["''", "'ab'", r"'\u{D800}'", r"'\u{110000}'", r"'\q'", "'\n'"] {
-        assert!(decode(invalid).is_err(), "unexpectedly accepted {invalid:?}");
+    for invalid in [
+        "''",
+        "'ab'",
+        r"'\u{D800}'",
+        r"'\u{110000}'",
+        r"'\q'",
+        "'\n'",
+    ] {
+        assert!(
+            decode(invalid).is_err(),
+            "unexpectedly accepted {invalid:?}"
+        );
     }
 }
 
@@ -1490,9 +1553,9 @@ fn explicit_method_type_arguments_parse_and_lower() {
             fn value_or<T>(self: &mut Self, replacement: T) -> T { return replacement; }
         }
         fn main() -> i32 {
-            auto mut t = new Test { value: 0 };
-            auto name = t.test::<str>();
-            auto v = t.value_or::<i32>(7);
+            let mut t = new Test { value: 0 };
+            let name = t.test::<str>();
+            let v = t.value_or::<i32>(7);
             return v - 7;
         }
     "#;
@@ -1510,14 +1573,17 @@ fn explicit_method_type_argument_arity_is_checked() {
         class Test { value: i32 }
         impl Test { fn test<T>(self: &mut Self) -> i32 { return 0; } }
         fn main() -> i32 {
-            auto mut t = new Test { value: 0 };
+            let mut t = new Test { value: 0 };
             t.test::<str, i32>();
             return 0;
         }
     "#;
     let error = crate::surface::lower(&parse_source(source))
         .expect_err("incorrect generic arity must be diagnosed");
-    assert!(error.contains("expects 1 explicit generic arguments"), "{error}");
+    assert!(
+        error.contains("expects 1 explicit generic arguments"),
+        "{error}"
+    );
 }
 
 #[test]
@@ -1528,8 +1594,8 @@ fn method_generics_are_distinct_from_receiver_generics() {
             fn tag<U>(self: &mut Self) -> str { return type_name::<U>(); }
         }
         fn main() -> i32 {
-            auto mut object = new Wrapper<i32> { value: 1 };
-            auto label = object.tag::<str>();
+            let mut object = new Wrapper<i32> { value: 1 };
+            let label = object.tag::<str>();
             return 0;
         }
     "#;
@@ -1589,7 +1655,8 @@ fn unconstrained_blanket_impl_is_rejected() {
 
 #[test]
 fn static_constructor_syntax_and_template_bounds_parse() {
-    let program=parse_source(r#"
+    let program = parse_source(
+        r#"
         concept Whole<T>=integer<T>;
         struct P<T:Whole>{value:T}
         impl<T> P<T>{
@@ -1602,27 +1669,46 @@ fn static_constructor_syntax_and_template_bounds_parse() {
             let q=P::empty::<i32>();
             return p.read()-42;
         }
-    "#);
-    assert!(program.items.iter().any(|item|matches!(item,crate::ast::Item::Struct(s)
+    "#,
+    );
+    assert!(program
+        .items
+        .iter()
+        .any(|item| matches!(item,crate::ast::Item::Struct(s)
         if s.name=="P" && s.concept_bounds.len()==1)));
-    let methods=program.items.iter().find_map(|item|match item {
-        crate::ast::Item::Impl(block)=>Some(&block.methods), _=>None,
-    }).unwrap();
-    assert!(methods.iter().any(|m|m.name=="new" && m.attributes.iter().any(|a|a.name=="static")));
+    let methods = program
+        .items
+        .iter()
+        .find_map(|item| match item {
+            crate::ast::Item::Impl(block) => Some(&block.methods),
+            _ => None,
+        })
+        .unwrap();
+    assert!(methods
+        .iter()
+        .any(|m| m.name == "new" && m.attributes.iter().any(|a| a.name == "static")));
 }
 
 #[test]
 fn impl_methods_accept_pub_visibility() {
-    let program = parse_source(r#"
+    let program = parse_source(
+        r#"
         struct Api {}
         impl Api {
             pub fn open(self: &Self) -> i32 { return 1; }
             fn internal(self: &Self) -> i32 { return 0; }
         }
-    "#);
+    "#,
+    );
     let crate::ast::Item::Impl(block) = &program.items[1] else {
         panic!("expected impl block");
     };
-    assert!(block.methods[0].attributes.iter().any(|a| a.name == "__public"));
-    assert!(!block.methods[1].attributes.iter().any(|a| a.name == "__public"));
+    assert!(block.methods[0]
+        .attributes
+        .iter()
+        .any(|a| a.name == "__public"));
+    assert!(!block.methods[1]
+        .attributes
+        .iter()
+        .any(|a| a.name == "__public"));
 }

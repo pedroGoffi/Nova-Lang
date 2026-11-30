@@ -88,6 +88,7 @@ Usage:
   nova dump-ast|dump-hir|dump-mir <file.nova>
   nova bootstrap-selfhost          Build selfhost/ Nova lexer + syntax parser
   nova parse-selfhost <file.nova>  Validate syntax using Nova-written parser
+  nova run-selfhost <file.nova>    Execute the supported Nova selfhost VM subset
   nova parse-rust <file.nova>      Syntax-only reference parse (no typecheck)
   nova fmt [file.nova | directory] [--check]
   nova test [package-directory]     Run tests/*.nova and tests/*/Nova.toml
@@ -127,7 +128,7 @@ Closures: capturing fn(...) -> T {...} become callable structs (immutable by-val
 Coroutines: gen fn, coro fn, async fn; yield, await (Linux x86-64 bootstrap)
 Variadic packs: fn sum(...xs: i64); sum(1,2,3); sum(...xs); xs.len()\nC variadics: unsafe { std::abi::native::libc::stdio::printf("%d", 5); } (Linux x86-64)
 Requires clang 15+ and a 64-bit host for native build. Owning struct/class locals with drop(self) are destroyed on lexical scope exit.
-Defer: defer cleanup(); or auto x = make() defer x.close();"#
+Defer: defer cleanup(); or let x = make() defer x.close();"#
 }
 
 /// Preserve string literals and byte offsets while deleting comments.
@@ -396,32 +397,50 @@ fn needs_atomic_runtime(ir: &str) -> bool {
             "@__nova_atomic_bool_swap",
             "@__nova_atomic_bool_compare_exchange",
             "@__nova_atomic_bool_is_lock_free",
-            "@__nova_atomic_i8_load", "@__nova_atomic_i8_store",
-            "@__nova_atomic_i8_swap", "@__nova_atomic_i8_compare_exchange",
+            "@__nova_atomic_i8_load",
+            "@__nova_atomic_i8_store",
+            "@__nova_atomic_i8_swap",
+            "@__nova_atomic_i8_compare_exchange",
             "@__nova_atomic_i8_is_lock_free",
-            "@__nova_atomic_i16_load", "@__nova_atomic_i16_store",
-            "@__nova_atomic_i16_swap", "@__nova_atomic_i16_compare_exchange",
+            "@__nova_atomic_i16_load",
+            "@__nova_atomic_i16_store",
+            "@__nova_atomic_i16_swap",
+            "@__nova_atomic_i16_compare_exchange",
             "@__nova_atomic_i16_is_lock_free",
-            "@__nova_atomic_i32_load", "@__nova_atomic_i32_store",
-            "@__nova_atomic_i32_swap", "@__nova_atomic_i32_compare_exchange",
+            "@__nova_atomic_i32_load",
+            "@__nova_atomic_i32_store",
+            "@__nova_atomic_i32_swap",
+            "@__nova_atomic_i32_compare_exchange",
             "@__nova_atomic_i32_is_lock_free",
-            "@__nova_atomic_i64_load", "@__nova_atomic_i64_store",
-            "@__nova_atomic_i64_swap", "@__nova_atomic_i64_compare_exchange",
+            "@__nova_atomic_i64_load",
+            "@__nova_atomic_i64_store",
+            "@__nova_atomic_i64_swap",
+            "@__nova_atomic_i64_compare_exchange",
             "@__nova_atomic_i64_is_lock_free",
-            "@__nova_atomic_u8_load", "@__nova_atomic_u8_store",
-            "@__nova_atomic_u8_swap", "@__nova_atomic_u8_compare_exchange",
+            "@__nova_atomic_u8_load",
+            "@__nova_atomic_u8_store",
+            "@__nova_atomic_u8_swap",
+            "@__nova_atomic_u8_compare_exchange",
             "@__nova_atomic_u8_is_lock_free",
-            "@__nova_atomic_u16_load", "@__nova_atomic_u16_store",
-            "@__nova_atomic_u16_swap", "@__nova_atomic_u16_compare_exchange",
+            "@__nova_atomic_u16_load",
+            "@__nova_atomic_u16_store",
+            "@__nova_atomic_u16_swap",
+            "@__nova_atomic_u16_compare_exchange",
             "@__nova_atomic_u16_is_lock_free",
-            "@__nova_atomic_u32_load", "@__nova_atomic_u32_store",
-            "@__nova_atomic_u32_swap", "@__nova_atomic_u32_compare_exchange",
+            "@__nova_atomic_u32_load",
+            "@__nova_atomic_u32_store",
+            "@__nova_atomic_u32_swap",
+            "@__nova_atomic_u32_compare_exchange",
             "@__nova_atomic_u32_is_lock_free",
-            "@__nova_atomic_u64_load", "@__nova_atomic_u64_store",
-            "@__nova_atomic_u64_swap", "@__nova_atomic_u64_compare_exchange",
+            "@__nova_atomic_u64_load",
+            "@__nova_atomic_u64_store",
+            "@__nova_atomic_u64_swap",
+            "@__nova_atomic_u64_compare_exchange",
             "@__nova_atomic_u64_is_lock_free",
-            "@__nova_atomic_ptr_load", "@__nova_atomic_ptr_store",
-            "@__nova_atomic_ptr_swap", "@__nova_atomic_ptr_compare_exchange",
+            "@__nova_atomic_ptr_load",
+            "@__nova_atomic_ptr_store",
+            "@__nova_atomic_ptr_swap",
+            "@__nova_atomic_ptr_compare_exchange",
             "@__nova_atomic_ptr_is_lock_free",
         ],
     )
@@ -1160,7 +1179,7 @@ fn execute() -> Result<(), String> {
         println!("OK {}", file.display());
         return Ok(());
     }
-    if args[0] == "bootstrap-selfhost" || args[0] == "parse-selfhost" {
+    if args[0] == "bootstrap-selfhost" || args[0] == "parse-selfhost" || args[0] == "run-selfhost" {
         let project = std::env::current_dir()
             .map_err(|e| e.to_string())?
             .join("selfhost");
@@ -1176,18 +1195,21 @@ fn execute() -> Result<(), String> {
             return Ok(());
         }
         if args.len() != 2 {
-            return Err("nova parse-selfhost <file.nova>".into());
+            return Err(format!("nova {} <file.nova>", args[0]));
         }
         let source = PathBuf::from(&args[1])
             .canonicalize()
             .map_err(|e| e.to_string())?;
         let status = Command::new(&executable)
+            .arg(&args[0])
+            .arg(&source)
             .env("NOVA_SOURCE", &source)
             .status()
-            .map_err(|e| format!("cannot execute Nova-written parser: {e}"))?;
+            .map_err(|e| format!("cannot execute Nova-written selfhost command: {e}"))?;
         if !status.success() {
             return Err(format!(
-                "self-host parser rejected {} ({status})",
+                "self-host command '{}' rejected {} ({status})",
+                args[0],
                 source.display()
             ));
         }
@@ -1545,6 +1567,51 @@ mod tests {
         let hir = hir::lower(&surface)?;
         let mir = mir::lower(&hir)?;
         Ok(codegen::generate(&mir))
+    }
+    fn compile_reachable(source: &str) -> Result<String, String> {
+        let parsed = grammar::ProgramParser::new()
+            .parse(&strip_comments(source))
+            .map_err(|e| format!("syntax: {e}"))?;
+        let surface = surface::lower(&parsed)?;
+        let hir = hir::lower(&surface)?;
+        let mir = mir::lower(&hir)?;
+        Ok(codegen::generate_reachable(&mir, false))
+    }
+
+    #[test]
+    fn runtime_globals_are_lazy_thread_safe_and_reachability_pruned() {
+        let llvm = compile_reachable(
+            r#"
+            fn seed() -> i64 { return 41; }
+            let mut counter = seed();
+            let unused: i64 = 99;
+            fn main() -> i32 {
+                counter = counter + 1;
+                return counter as i32;
+            }
+        "#,
+        )
+        .expect("runtime globals compile");
+        assert!(
+            llvm.contains("@__nova_global_storage__counter = private global i64 zeroinitializer")
+        );
+        assert!(llvm.contains("@__nova_global_state__counter = private global i8 0"));
+        assert!(llvm.contains("@__nova_global_lock__counter = private global i1 false"));
+        assert!(llvm.contains("define i64 @__nova_global_init__counter()"));
+        assert!(llvm.contains("cmpxchg ptr @__nova_global_state__counter"));
+        assert!(llvm.contains("atomicrmw xchg ptr @__nova_global_lock__counter"));
+        assert!(llvm.contains("define void @__nova_global_set__counter(i64 %value)"));
+        assert!(!llvm.contains("__nova_global_storage__unused"));
+    }
+
+    #[test]
+    fn immutable_global_rejects_assignment() {
+        let error = compile("let answer = 42; fn main() -> i32 { answer = 1; return answer; }")
+            .expect_err("immutable global assignment must fail");
+        assert!(
+            error.contains("cannot assign to immutable global 'answer'"),
+            "{error}"
+        );
     }
     #[test]
     fn all_errors_option_is_opt_in() {
@@ -2435,7 +2502,6 @@ fn main() -> i32 {
         assert!(ir.contains("MiddlewareCollection__drop"), "{ir}");
     }
 
-
     #[test]
     fn c_abi_accepts_pointer_to_repr_c_struct() {
         let source = r#"
@@ -2456,27 +2522,34 @@ fn main() -> i32 {
 
     #[test]
     fn c_abi_rejects_pointer_to_non_repr_struct() {
-        let error = compile(r#"
+        let error = compile(
+            r#"
             struct Point { x: i32 }
             [[unsafe]] extern fn c_point_read(point: *const Point) -> i32;
             fn main() -> i32 { return 0; }
-        "#).unwrap_err();
+        "#,
+        )
+        .unwrap_err();
         assert!(error.contains("unsupported value across C ABI"), "{error}");
     }
 
     #[test]
     fn repr_c_rejects_non_c_field_types() {
-        let error = compile(r#"
+        let error = compile(
+            r#"
             #[repr(C)]
             struct Invalid { text: str }
             fn main() -> i32 { return 0; }
-        "#).unwrap_err();
+        "#,
+        )
+        .unwrap_err();
         assert!(error.contains("non-C-compatible type"), "{error}");
     }
 
     #[test]
     fn custom_drop_runs_before_owned_fields_in_reverse_order() {
-        let ir = compile(r#"
+        let ir = compile(
+            r#"
             struct First { id: i32 }
             impl First { fn drop(self: First) -> () { return; } }
             struct Second { id: i32 }
@@ -2497,7 +2570,9 @@ fn main() -> i32 {
                 };
                 return 0;
             }
-        "#).unwrap();
+        "#,
+        )
+        .unwrap();
         let parent_drop = ir.split("define void @Parent__drop(").nth(1).unwrap();
         let local_call = parent_drop.find("call void @LocalGuard__drop(").unwrap();
         let first_call = parent_drop.find("call void @First__drop(").unwrap();

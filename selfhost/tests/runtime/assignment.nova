@@ -1,0 +1,5 @@
+fn main() -> i64 {
+    let value = 4;
+    value = value + 3;
+    return value;
+}

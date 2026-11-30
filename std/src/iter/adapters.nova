@@ -1,0 +1,88 @@
+use std::collections::pair::Pair;
+use std::collections::vec::Vec;
+use std::core::types::Size;
+
+pub class Enumerate<T> { values: Vec<T>, index: Size }
+impl<T> Enumerate<T> {
+    static fn new(values: Vec<T>) -> Self { return new Enumerate<T> { values: values, index: 0 }; }
+    fn has_next(self: &Enumerate<T>) -> bool { return self.index < self.values.len(); }
+    fn next(self: &mut Enumerate<T>) -> Pair<Size,T> {
+        let index = self.index; self.index += 1; return Pair::new(index, self.values.get(index as i64));
+    }
+}
+
+pub class MapIterator<T,U> { values: Vec<T>, index: Size, transform: fn(T) -> U }
+impl<T,U> MapIterator<T,U> {
+    static fn new(values: Vec<T>, transform: fn(T) -> U) -> Self { return new MapIterator<T,U> { values: values, index: 0, transform: transform }; }
+    fn has_next(self: &MapIterator<T,U>) -> bool { return self.index < self.values.len(); }
+    fn next(self: &mut MapIterator<T,U>) -> U { let value = self.values.get(self.index as i64); self.index += 1; return self.transform(value); }
+}
+
+pub class Filter<T> { values: Vec<T>, index: Size, predicate: fn(&T) -> bool }
+impl<T> Filter<T> {
+    static fn new(values: Vec<T>, predicate: fn(&T) -> bool) -> Self { return new Filter<T> { values: values, index: 0, predicate: predicate }; }
+    fn has_next(self: &Filter<T>) -> bool {
+        let mut cursor = self.index;
+        while cursor < self.values.len() { if self.predicate(self.values.get_ref(cursor as i64)) { return true; } cursor += 1; }
+        return false;
+    }
+    fn next(self: &mut Filter<T>) -> T {
+        while self.index < self.values.len() {
+            let index = self.index; self.index += 1;
+            if self.predicate(self.values.get_ref(index as i64)) { return self.values.get(index as i64); }
+        }
+        std::core::panic::fail("filter exhausted");
+    }
+}
+
+pub class Take<T> { values: Vec<T>, index: Size, limit: Size }
+impl<T> Take<T> {
+    static fn new(values: Vec<T>, limit: Size) -> Self { return new Take<T> { values: values, index: 0, limit: limit }; }
+    fn has_next(self: &Take<T>) -> bool { return self.index < self.limit && self.index < self.values.len(); }
+    fn next(self: &mut Take<T>) -> T { let value = self.values.get(self.index as i64); self.index += 1; return value; }
+}
+
+pub class Skip<T> { values: Vec<T>, index: Size }
+impl<T> Skip<T> {
+    static fn new(values: Vec<T>, count: Size) -> Self { return new Skip<T> { values: values, index: count }; }
+    fn has_next(self: &Skip<T>) -> bool { return self.index < self.values.len(); }
+    fn next(self: &mut Skip<T>) -> T { let value = self.values.get(self.index as i64); self.index += 1; return value; }
+}
+
+pub class Zip<A,B> { left: Vec<A>, right: Vec<B>, index: Size }
+impl<A,B> Zip<A,B> {
+    static fn new(left: Vec<A>, right: Vec<B>) -> Self { return new Zip<A,B> { left: left, right: right, index: 0 }; }
+    fn has_next(self: &Zip<A,B>) -> bool { return self.index < self.left.len() && self.index < self.right.len(); }
+    fn next(self: &mut Zip<A,B>) -> Pair<A,B> { let index = self.index; self.index += 1; return Pair::new(self.left.get(index as i64), self.right.get(index as i64)); }
+}
+
+pub class Flatten<T> { groups: Vec<Vec<T> >, outer: Size, inner: Size }
+impl<T> Flatten<T> {
+    static fn new(groups: Vec<Vec<T> >) -> Self { return new Flatten<T> { groups: groups, outer: 0, inner: 0 }; }
+    fn has_next(self: &Flatten<T>) -> bool {
+        let mut outer = self.outer; let mut inner = self.inner;
+        while outer < self.groups.len() { if inner < self.groups.get_ref(outer as i64).len() { return true; } outer += 1; inner = 0; }
+        return false;
+    }
+    fn next(self: &mut Flatten<T>) -> T {
+        while self.outer < self.groups.len() {
+            if self.inner < self.groups.get_ref(self.outer as i64).len() {
+                let value = self.groups.get_ref(self.outer as i64).get(self.inner as i64); self.inner += 1; return value;
+            }
+            self.outer += 1; self.inner = 0;
+        }
+        std::core::panic::fail("flatten exhausted");
+    }
+}
+
+pub fn fold<T,U>(values: Vec<T>, initial: U, reducer: fn(U,T) -> U) -> U {
+    let mut result = initial; let mut index: Size = 0;
+    while index < values.len() { result = reducer(result, values.get(index as i64)); index += 1; }
+    return result;
+}
+
+pub fn collect<T>(iterator: VecIterator<T>) -> Vec<T> {
+    let mut source = iterator; let mut result = Vec::new::<T>();
+    while source.has_next() { result.push(source.next()); }
+    return result;
+}

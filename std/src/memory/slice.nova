@@ -2,7 +2,8 @@ use std::core::types::Size;
 use std::collections::traits::Collection;
 use std::memory::traits::MemoryBlock;
 
-pub class Slice<T> { pointer: *mut T, length: Size }
+#[builtin(slice)]
+pub class Slice<T> { pub pointer: *mut T, pub length: Size }
 
 impl<T> Slice<T> {
     [[unsafe]] static fn from_raw(pointer: *mut T, length: Size) -> Self {

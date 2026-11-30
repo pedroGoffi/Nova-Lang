@@ -4,3 +4,54 @@ impl<T> Tree<T> {
     static fn new() -> Self { return new Tree<T> { root: 0 as (*mut TreeNode<T>) }; }
     fn is_empty(self: &Tree<T>) -> bool { return (self.root as u64) == 0; }
 }
+
+use std::collections::vec::Vec;
+use std::core::option::Option;
+use std::core::types::Size;
+use std::core::value::{Ord,Orderable};
+
+// Ordered map with binary-search lookup and deterministic iteration order.
+// Node balancing can replace this representation without changing the API.
+pub class BTreeMap<K,V> { keys: Vec<K>, values: Vec<V> }
+impl<K: Orderable,V> BTreeMap<K,V> {
+    static fn new() -> Self { return new BTreeMap<K,V> { keys: Vec::new::<K>(), values: Vec::new::<V>() }; }
+    fn len(self: &BTreeMap<K,V>) -> Size { return self.keys.len(); }
+    fn search(self: &BTreeMap<K,V>, key: &K) -> i64 {
+        let mut low: i64 = 0; let mut high: i64 = self.keys.len() as i64;
+        while low < high {
+            let middle = low + (high - low) / 2;
+            let order = self.keys.get_ref(middle).compare(key);
+            if order < 0 { low = middle + 1; } else { high = middle; }
+        }
+        return low;
+    }
+    fn contains_key(self: &BTreeMap<K,V>, key: &K) -> bool {
+        let index = self.search(key);
+        return index < self.keys.len() as i64 && self.keys.get_ref(index).equals(key);
+    }
+    fn get_ref(self: &BTreeMap<K,V>, key: &K) -> Option<&V> {
+        let index = self.search(key);
+        if index >= self.keys.len() as i64 || !self.keys.get_ref(index).equals(key) { return None; }
+        return Some(self.values.get_ref(index));
+    }
+    fn insert(self: &mut BTreeMap<K,V>, key: K, value: V) -> bool {
+        let index = self.search(&key);
+        if index < self.keys.len() as i64 && self.keys.get_ref(index).equals(&key) {
+            self.values.set(index, value); return false;
+        }
+        self.keys.push(key); self.values.push(value);
+        let mut cursor = self.keys.len() as i64 - 1;
+        while cursor > index {
+            self.keys.swap(cursor, cursor - 1); self.values.swap(cursor, cursor - 1); cursor -= 1;
+        }
+        return true;
+    }
+}
+
+pub class BTreeSet<T> { values: BTreeMap<T,bool> }
+impl<T: Orderable> BTreeSet<T> {
+    static fn new() -> Self { return new BTreeSet<T> { values: BTreeMap::new::<T,bool>() }; }
+    fn len(self: &BTreeSet<T>) -> Size { return self.values.len(); }
+    fn contains(self: &BTreeSet<T>, value: &T) -> bool { return self.values.contains_key(value); }
+    fn insert(self: &mut BTreeSet<T>, value: T) -> bool { return self.values.insert(value, true); }
+}

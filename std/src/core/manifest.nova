@@ -22,3 +22,4 @@ pub mod numeric;
 pub mod testing;
 pub mod cli;
 pub mod diagnostics;
+pub mod compiler;

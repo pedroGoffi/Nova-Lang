@@ -20,6 +20,16 @@ struct FuncDef {
     namespace: String,
     impl_generics: Vec<String>,
 }
+fn global_mutability(function: &ast::Function) -> Option<bool> {
+    function
+        .attributes
+        .iter()
+        .find_map(|attribute| match attribute.name.as_str() {
+            "__nova_global" => Some(false),
+            "__nova_global_mut" => Some(true),
+            _ => None,
+        })
+}
 #[derive(Clone)]
 struct EnumMeta {
     name: String,
@@ -85,8 +95,11 @@ fn lower_impl(
     engine.concepts = crate::concepts::Registry::collect(&expanded)?;
     crate::meta::Registry::collect(&expanded)?
         .check_derive_contracts(&expanded, &engine.concepts)?;
-    let expanded = crate::type_features::lower(&expanded)?;
+    // Iterator language-item declarations are intentionally removed by trait
+    // lowering, so bind and desugar `for` while the registered builtin symbol
+    // is still present. Generated calls then use the ordinary trait machinery.
     let expanded = crate::iterators::desugar(&expanded);
+    let expanded = crate::type_features::lower(&expanded)?;
     let expanded = crate::lambdas::lift(expanded)?;
     let expanded = crate::coroutines::desugar(&expanded)?;
     engine.collect(&expanded.items, "")?;
@@ -299,6 +312,7 @@ fn replace_self_with_dyn(ty: &TypeRef, trait_name: &str) -> TypeRef {
         TypeRef::Array(inner, len) => {
             TypeRef::Array(Box::new(replace_self_with_dyn(inner, trait_name)), *len)
         }
+        TypeRef::Slice(inner) => TypeRef::Slice(Box::new(replace_self_with_dyn(inner, trait_name))),
         TypeRef::Pointer { mutable, inner } => TypeRef::Pointer {
             mutable: *mutable,
             inner: Box::new(replace_self_with_dyn(inner, trait_name)),
@@ -322,6 +336,7 @@ fn contains_associated_self_type(ty: &TypeRef) -> bool {
         TypeRef::Named(name) => name.starts_with("Self::"),
         TypeRef::Applied(_, args) => args.iter().any(contains_associated_self_type),
         TypeRef::Array(inner, _)
+        | TypeRef::Slice(inner)
         | TypeRef::Pointer { inner, .. }
         | TypeRef::Reference { inner, .. } => contains_associated_self_type(inner),
         TypeRef::Function { params, result } => {
@@ -444,6 +459,7 @@ fn type_suffix(t: &TypeRef) -> String {
             args.iter().map(type_suffix).collect::<Vec<_>>().join("_")
         ),
         TypeRef::Array(item, n) => format!("array_{}_{}", type_suffix(item), n),
+        TypeRef::Slice(item) => format!("slice_{}", type_suffix(item)),
         TypeRef::Function { params, result } => format!(
             "fn_{}_to_{}",
             params.iter().map(type_suffix).collect::<Vec<_>>().join("_"),
@@ -469,6 +485,7 @@ fn substitute(ty: &TypeRef, map: &HashMap<String, TypeRef>) -> TypeRef {
             args.iter().map(|v| substitute(v, map)).collect(),
         ),
         TypeRef::Array(t, n) => TypeRef::Array(Box::new(substitute(t, map)), *n),
+        TypeRef::Slice(t) => TypeRef::Slice(Box::new(substitute(t, map))),
         TypeRef::Function { params, result } => TypeRef::Function {
             params: params.iter().map(|p| substitute(p, map)).collect(),
             result: Box::new(substitute(result, map)),
@@ -502,6 +519,7 @@ fn display_type(ty: &TypeRef) -> String {
             args.iter().map(display_type).collect::<Vec<_>>().join(", ")
         ),
         TypeRef::Array(inner, count) => format!("[{}; {}]", display_type(inner), count),
+        TypeRef::Slice(inner) => format!("[{}]", display_type(inner)),
         TypeRef::Pointer { mutable, inner } => format!(
             "*{} {}",
             if *mutable { "mut" } else { "const" },
@@ -591,6 +609,10 @@ fn type_variables(
         TypeRef::Array(p, n) => match actual {
             TypeRef::Array(a, m) if n == m => type_variables(a, p, generics, map),
             TypeRef::Array(_, m) => Err(format!("array length mismatch: expected {n}, found {m}")),
+            _ => Err(type_mismatch(pattern, actual)),
+        },
+        TypeRef::Slice(p) => match actual {
+            TypeRef::Slice(a) => type_variables(a, p, generics, map),
             _ => Err(type_mismatch(pattern, actual)),
         },
         TypeRef::Function { params, result } => match actual {
@@ -775,6 +797,11 @@ fn inherit_expr(e: &mut Expr, map: &HashMap<String, TypeRef>) {
         Expr::Binary(a, _, b) | Expr::Index(a, b) => {
             inherit_expr(a, map);
             inherit_expr(b, map);
+        }
+        Expr::Slice { value, start, end } => {
+            inherit_expr(value, map);
+            inherit_expr(start, map);
+            inherit_expr(end, map);
         }
         Expr::Call(_, args) | Expr::MacroCall(_, args) => {
             for a in args {
@@ -1127,6 +1154,7 @@ impl Engine {
                             }
                         }
                         TypeRef::Array(t, _)
+                        | TypeRef::Slice(t)
                         | TypeRef::Pointer { inner: t, .. }
                         | TypeRef::Reference { inner: t, .. } => used(t, vars),
                         TypeRef::Function { params, result } => {
@@ -1593,8 +1621,8 @@ impl Engine {
             return name.to_owned();
         }
         if let Some(imported) = self.imports.iter().rev().find_map(|(scope, path)| {
-            let visible = scope == ns
-                || (!scope.is_empty() && ns.starts_with(&format!("{scope}::")));
+            let visible =
+                scope == ns || (!scope.is_empty() && ns.starts_with(&format!("{scope}::")));
             (visible && path.rsplit("::").next() == Some(name) && is_declared(path))
                 .then(|| path.clone())
         }) {
@@ -1939,6 +1967,9 @@ impl Engine {
                 Box::new(self.resolved_type(&inner, ns, subst)?),
                 n,
             )),
+            TypeRef::Slice(inner) => Ok(TypeRef::Slice(Box::new(
+                self.resolved_type(&inner, ns, subst)?,
+            ))),
             TypeRef::Function { params, result } => Ok(TypeRef::Function {
                 params: params
                     .iter()
@@ -2074,10 +2105,17 @@ impl Engine {
             .check(&bounds, &ns, &subst, &format!("type {name}"))?;
         validate_attrs(&attributes, is_enum)?;
         if !is_enum
-            && attributes.iter().any(|attribute| attribute.name == "repr" && attribute.args.len() == 1 && attribute.args[0] == "C")
-            && self.structs.get(name).is_some_and(|definition| definition.decl.parent.is_some())
+            && attributes.iter().any(|attribute| {
+                attribute.name == "repr" && attribute.args.len() == 1 && attribute.args[0] == "C"
+            })
+            && self
+                .structs
+                .get(name)
+                .is_some_and(|definition| definition.decl.parent.is_some())
         {
-            return Err(format!("#[repr(C)] cannot be combined with Nova struct inheritance on '{name}'"));
+            return Err(format!(
+                "#[repr(C)] cannot be combined with Nova struct inheritance on '{name}'"
+            ));
         }
         self.type_cache
             .insert(concrete.clone(), TypeRef::Named(concrete.clone()));
@@ -2193,7 +2231,8 @@ impl Engine {
             concept_bounds: vec![],
             fields: concrete_fields.clone(),
             attributes: {
-                let mut lowered_attributes = attributes.iter()
+                let mut lowered_attributes = attributes
+                    .iter()
                     .filter(|attribute| attribute.name == "repr")
                     .cloned()
                     .collect::<Vec<_>>();
@@ -2446,6 +2485,9 @@ impl Engine {
                 args.iter().map(type_suffix).collect::<Vec<_>>().join("__")
             )
         };
+        if global_mutability(&template.decl).is_some() {
+            key = format!("__nova_global_get__{}", ident(name));
+        }
         // Generic instance destructors must use the concrete struct's name
         // followed by `__drop`. HIR's automatic cleanup looks up precisely
         // `format!("{}__drop", struct_info.name)`. Previously the method
@@ -2499,7 +2541,9 @@ impl Engine {
             TypeRef::Named(name) => impl_trait_name(name).map(str::to_owned),
             _ => None,
         };
-        let mut result = if opaque_trait.is_some() {
+        let inferred_global = global_mutability(&template.decl).is_some()
+            && template.decl.result == TypeRef::Named("auto".into());
+        let mut result = if opaque_trait.is_some() || inferred_global {
             // Infer the hidden concrete type after parameters are registered.
             // This placeholder never reaches HIR or LLVM.
             TypeRef::Named("()".into())
@@ -2544,6 +2588,21 @@ impl Engine {
             });
         }
         let mut function_body = template.decl.body.clone();
+        if inferred_global {
+            let initializer = match function_body.as_slice() {
+                [Stmt::Return(Some(value))] => value,
+                _ => {
+                    return Err(format!(
+                        "compiler global '{name}' has an invalid initializer body"
+                    ))
+                }
+            };
+            result = self.expression(initializer, &scope, None)?.1;
+            if result == TypeRef::Named("()".into()) {
+                return Err(format!("global '{name}' cannot have unit type"));
+            }
+            scope.returns = result.clone();
+        }
         if let Some(trait_name) = opaque_trait {
             let candidate = function_body
                 .iter()
@@ -2582,6 +2641,29 @@ impl Engine {
         let body = self
             .statements(&function_body, &mut scope)
             .map_err(|error| format!("{error}\n  = nova-trace: specializing function '{name}'"))?;
+        if global_mutability(&template.decl) == Some(true) {
+            self.items.push(Item::Function(ast::Function {
+                mode: ast::FunctionMode::Normal,
+                name: format!("__nova_global_set__{}", ident(name)),
+                generics: vec![],
+                concept_bounds: vec![],
+                params: vec![ast::Param {
+                    name: "value".into(),
+                    ty: result.clone(),
+                    default: None,
+                    attributes: vec![],
+                }],
+                variadic: false,
+                result: TypeRef::Named("()".into()),
+                body: vec![Stmt::Return(None)],
+                is_virtual: false,
+                is_override: false,
+                attributes: vec![ast::Attribute {
+                    name: "__nova_global_set".into(),
+                    args: vec![],
+                }],
+            }));
+        }
         self.items.push(Item::Function(ast::Function {
             mode: ast::FunctionMode::Normal,
             name: key.clone(),
@@ -2622,11 +2704,13 @@ impl Engine {
                             ));
                         }
                     }
-                    if scope.vars.contains_key(name) {
+                    if name != "_" && scope.vars.contains_key(name) {
                         return Err(format!("duplicate local '{name}'"));
                     }
                     let final_ty = expected.unwrap_or(got);
-                    scope.vars.insert(name.clone(), final_ty.clone());
+                    if name != "_" {
+                        scope.vars.insert(name.clone(), final_ty.clone());
+                    }
                     output.push(Stmt::Let {
                         name: name.clone(),
                         mutable: *mutable,
@@ -2645,11 +2729,26 @@ impl Engine {
                     let actual_name = name
                         .strip_prefix(crate::ast::REPLACE_PREFIX)
                         .unwrap_or(name);
-                    let expected = scope
-                        .vars
-                        .get(actual_name)
-                        .ok_or_else(|| format!("unknown local '{actual_name}'"))?
-                        .clone();
+                    if !scope.vars.contains_key(actual_name) {
+                        let qualified = self.qualify(actual_name, &scope.namespace);
+                        if let Some(global) = self.funcs.get(&qualified).cloned() {
+                            if let Some(mutable) = global_mutability(&global.decl) {
+                                if !mutable {
+                                    return Err(format!("cannot assign to immutable global '{actual_name}'; declare it with 'let mut'"));
+                                }
+                                let (_, expected) =
+                                    self.instantiate_function(&qualified, &[], None)?;
+                                let (value, _) = self.expression(value, scope, Some(&expected))?;
+                                output.push(Stmt::Expr(Expr::Call(
+                                    format!("__nova_global_set__{}", ident(&qualified)),
+                                    vec![value],
+                                )));
+                                continue;
+                            }
+                        }
+                        return Err(format!("unknown local or global '{actual_name}'"));
+                    }
+                    let expected = scope.vars.get(actual_name).expect("checked local").clone();
                     let (value, _) = self.expression(value, scope, Some(&expected))?;
                     output.push(Stmt::Set {
                         name: name.clone(),
@@ -2895,14 +2994,18 @@ impl Engine {
                     // Preserve the mutability of the original reference.
                     // `None` means an owning match; `Some(false)` is `&T`;
                     // `Some(true)` is `&mut T`.
-                    let (type_name, borrowed_mut) = match &ty {
-                        TypeRef::Named(name) => (name.clone(), None),
-                        TypeRef::Reference { mutable, inner } => match inner.as_ref() {
-                            TypeRef::Named(name) => (name.clone(), Some(*mutable)),
-                            _ => return Err("match reference must point to an enum".into()),
-                        },
-                        _ => return Err("match currently requires an enum value or reference to an enum".into()),
-                    };
+                    let (type_name, borrowed_mut) =
+                        match &ty {
+                            TypeRef::Named(name) => (name.clone(), None),
+                            TypeRef::Reference { mutable, inner } => match inner.as_ref() {
+                                TypeRef::Named(name) => (name.clone(), Some(*mutable)),
+                                _ => return Err("match reference must point to an enum".into()),
+                            },
+                            _ => return Err(
+                                "match currently requires an enum value or reference to an enum"
+                                    .into(),
+                            ),
+                        };
                     let meta = self
                         .enum_meta
                         .get(&type_name)
@@ -3131,6 +3234,7 @@ impl Engine {
                     .ok_or("native array size overflow")?;
                 Ok((total, alignment))
             }
+            TypeRef::Slice(_) => Ok((16, 8)),
             TypeRef::Applied(name, _) => Err(format!("unresolved generic layout '{name}'")),
         }
     }
@@ -3329,6 +3433,15 @@ impl Engine {
                         return Ok((Expr::Unit, ty.clone()));
                     }
                     return Ok((e.clone(), ty.clone()));
+                }
+                let qualified = self.qualify(n, &scope.namespace);
+                if self
+                    .funcs
+                    .get(&qualified)
+                    .is_some_and(|function| global_mutability(&function.decl).is_some())
+                {
+                    let (getter, ty) = self.instantiate_function(&qualified, &[], None)?;
+                    return Ok((Expr::Call(getter, vec![]), ty));
                 }
                 if self.funcs.contains_key(&self.qualify(n, &scope.namespace))
                     || self
@@ -5059,11 +5172,35 @@ impl Engine {
                 let (value, ty) = self.expression(base, scope, None)?;
                 let element = match ty {
                     TypeRef::Array(element, _) => *element,
+                    TypeRef::Slice(element) => *element,
                     TypeRef::Pointer { inner, .. } => *inner,
+                    TypeRef::Reference { inner, .. } => match *inner {
+                        TypeRef::Array(element, _)
+                        | TypeRef::Slice(element)
+                        | TypeRef::Pointer { inner: element, .. } => *element,
+                        _ => return Err("indexing requires an array or pointer".into()),
+                    },
                     _ => return Err("indexing requires an array or pointer".into()),
                 };
                 let (index, _) = self.expression(index, scope, Some(&i32t()))?;
                 Ok((Expr::Index(Box::new(value), Box::new(index)), element))
+            }
+            Expr::Slice { value, start, end } => {
+                let (value, value_ty) = self.expression(value, scope, None)?;
+                let element = match value_ty {
+                    TypeRef::Array(element, _) | TypeRef::Slice(element) => *element,
+                    _ => return Err("slicing requires an array or slice".into()),
+                };
+                let (start, _) = self.expression(start, scope, Some(&i32t()))?;
+                let (end, _) = self.expression(end, scope, Some(&i32t()))?;
+                Ok((
+                    Expr::Slice {
+                        value: Box::new(value),
+                        start: Box::new(start),
+                        end: Box::new(end),
+                    },
+                    TypeRef::Slice(Box::new(element)),
+                ))
             }
             Expr::AddressOf { mutable, value } => {
                 let (value, ty) = self.expression(value, scope, None)?;
@@ -5516,6 +5653,7 @@ fn contains_type_var(ty: &TypeRef, variable: &str) -> bool {
         TypeRef::Named(n) => n == variable,
         TypeRef::Applied(_, args) => args.iter().any(|t| contains_type_var(t, variable)),
         TypeRef::Array(t, _)
+        | TypeRef::Slice(t)
         | TypeRef::Pointer { inner: t, .. }
         | TypeRef::Reference { inner: t, .. } => contains_type_var(t, variable),
         TypeRef::Function { params, result } => {
@@ -5555,7 +5693,8 @@ mod readable_type_diagnostic_tests {
     #[test]
     fn displays_monomorphized_result_types_as_source_generic_syntax() {
         let result = TypeRef::Named(
-            "std__error__result__Result__lib__value__JsonValue__lib__parser__JsonParserError".into(),
+            "std__error__result__Result__lib__value__JsonValue__lib__parser__JsonParserError"
+                .into(),
         );
         assert_eq!(
             display_type(&result),
@@ -5641,7 +5780,6 @@ mod borrowed_field_receiver_regressions {
     }
 }
 
-
 #[cfg(test)]
 mod imported_type_resolution_regressions {
     use super::*;
@@ -5657,7 +5795,11 @@ mod imported_type_resolution_regressions {
                 is_class: false,
                 parent: None,
             },
-            namespace: name.rsplit_once("::").map(|(ns, _)| ns).unwrap_or("").to_owned(),
+            namespace: name
+                .rsplit_once("::")
+                .map(|(ns, _)| ns)
+                .unwrap_or("")
+                .to_owned(),
         }
     }
 
@@ -5682,14 +5824,12 @@ mod imported_type_resolution_regressions {
             "std::text::string::String".into(),
             stub_struct("std::text::string::String"),
         );
-        engine.structs.insert(
-            "example::String".into(),
-            stub_struct("example::String"),
-        );
-        engine.imports.push((
-            "lib::value".into(),
-            "std::text::string::String".into(),
-        ));
+        engine
+            .structs
+            .insert("example::String".into(), stub_struct("example::String"));
+        engine
+            .imports
+            .push(("lib::value".into(), "std::text::string::String".into()));
 
         assert_eq!(
             engine.resolve_declared_type_name("String", "lib::value"),
@@ -5765,8 +5905,7 @@ mod mutable_borrowed_enum_match_regressions {
         let parsed = crate::grammar::ProgramParser::new()
             .parse(source)
             .expect("mutable borrowed enum match example must parse");
-        let lowered = lower(&parsed)
-            .expect("surface lowering must preserve &mut on enum payloads");
+        let lowered = lower(&parsed).expect("surface lowering must preserve &mut on enum payloads");
         crate::hir::lower(&lowered)
             .expect("HIR and ownership must accept mutation through a borrowed enum payload");
     }
@@ -5792,8 +5931,8 @@ mod mutable_borrowed_enum_match_regressions {
         let parsed = crate::grammar::ProgramParser::new()
             .parse(source)
             .expect("shared borrowed enum match example must parse");
-        let lowered = lower(&parsed)
-            .expect("surface lowering must preserve shared enum payload borrows");
+        let lowered =
+            lower(&parsed).expect("surface lowering must preserve shared enum payload borrows");
         crate::hir::lower(&lowered)
             .expect("HIR and ownership must accept reads through a shared enum payload");
     }

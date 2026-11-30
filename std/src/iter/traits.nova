@@ -1,5 +1,25 @@
+#[builtin(iterator)]
 pub trait Iterator {
     type Item;
-    fn has_next(self: &Self) -> bool;
-    fn next(self: &mut Self) -> Self::Item;
+    fn next(self: &mut Self) -> Option<Self::Item>;
+}
+
+pub trait Iterable {
+    type Item;
+    type Iter;
+    fn iter(self: &Self) -> Self::Iter;
+}
+
+pub trait IterableMut {
+    type Item;
+    type Iter;
+    fn iter_mut(self: &mut Self) -> Self::Iter;
+}
+
+// Consuming conversion remains a library trait. It is not recognized by the
+// compiler; `for` only sees the Iterator returned by this method.
+pub trait IntoIterator {
+    type Item;
+    type Iter;
+    fn into_iter(self: Self) -> Self::Iter;
 }

@@ -1,0 +1,24 @@
+use std::collections::hash_map::HashMap;
+use std::core::option::Option;
+use std::core::types::Size;
+use std::text::string::String;
+
+pub class BuildCache { fingerprints: HashMap<String,Size> }
+impl BuildCache {
+    static fn new() -> Self { return new BuildCache { fingerprints: HashMap::new::<String,Size>() }; }
+    fn record(self: &mut BuildCache, unit: str, fingerprint: Size) -> bool { return self.fingerprints.insert(String::from(unit), fingerprint); }
+    fn is_fresh(self: &BuildCache, unit: str, fingerprint: Size) -> bool {
+        let key = String::from(unit);
+        match self.fingerprints.get(&key) {
+            Some(found) => { return found == fingerprint; }
+            None => { return false; }
+        }
+    }
+}
+
+pub class ArtifactCache { artifacts: HashMap<String,String> }
+impl ArtifactCache {
+    static fn new() -> Self { return new ArtifactCache { artifacts: HashMap::new::<String,String>() }; }
+    fn put(self: &mut ArtifactCache, key: str, path: str) -> bool { return self.artifacts.insert(String::from(key), String::from(path)); }
+    fn get(self: &ArtifactCache, key: str) -> Option<String> { let owned = String::from(key); return self.artifacts.get(&owned); }
+}

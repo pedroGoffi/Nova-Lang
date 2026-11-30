@@ -1,0 +1,11 @@
+pub mod lexer;
+pub mod token;
+pub mod ast;
+pub mod parser;
+pub mod resolver;
+pub mod typecheck;
+pub mod lowering;
+// Compatibility export during backend migration; new pipeline code must use
+// backend::codegen instead of importing this implementation directly.
+pub mod codegen;
+pub mod pipeline;

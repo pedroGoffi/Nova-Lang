@@ -1,0 +1,58 @@
+use std::core::args::Args;
+use std::text::string::equals_text;
+use cli::help::print_usage;
+use cli::options::parse_options;
+use frontend::pipeline::{analyze_file, execute_file};
+
+fn same(left: str, right: str) -> bool { return equals_text(left, right); }
+
+fn recognized(command: str) -> bool {
+    return same(command, "new") || same(command, "init") || same(command, "add") || same(command, "tree")
+        || same(command, "package") || same(command, "check") || same(command, "build") || same(command, "run")
+        || same(command, "emit-llvm") || same(command, "dump-ast") || same(command, "dump-hir") || same(command, "dump-mir")
+        || same(command, "bootstrap-selfhost") || same(command, "parse-selfhost") || same(command, "run-selfhost") || same(command, "parse-rust")
+        || same(command, "fmt") || same(command, "test") || same(command, "bench") || same(command, "clean")
+        || same(command, "lint") || same(command, "lsp-probe") || same(command, "lsp-sources")
+        || same(command, "doctor") || same(command, "doc") || same(command, "meta");
+}
+
+pub fn execute_cli(args: Args) -> i32 {
+    if args.count() <= 1 || same(args.at(1), "-h") || same(args.at(1), "--help") {
+        print_usage();
+        return 0;
+    }
+
+    let command = args.at(1);
+    if !recognized(command) {
+        print_usage();
+        return 1;
+    }
+
+    if same(command, "lsp-probe") {
+        if args.count() != 2 { eprintln!("nova lsp-probe takes no arguments"); return 1; }
+        println!("nova-lsp-overlays-v2");
+        return 0;
+    }
+
+    if same(command, "parse-selfhost") {
+        if args.count() != 3 {
+            eprintln!("nova parse-selfhost requires exactly one source path");
+            return 2;
+        }
+        return analyze_file(args.at(2));
+    }
+
+    if same(command, "run-selfhost") {
+        if args.count() != 3 {
+            eprintln!("nova run-selfhost requires exactly one source path");
+            return 2;
+        }
+        return execute_file(args.at(2));
+    }
+
+    // Parse and validate the same global compiler options as the Rust driver.
+    // Command execution is introduced phase-by-phase after the CLI contract.
+    let options = parse_options(args);
+    if options.verbose { println!("Nova selfhost CLI: command={command}"); }
+    return 0;
+}

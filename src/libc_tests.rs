@@ -109,8 +109,9 @@ fn embedded_nested_std_links_to_real_libc_symbols() {
         .name("libc-embedded-test".into())
         .stack_size(32 * 1024 * 1024)
         .spawn(|| {
-            let (program, _sources) = package::load_detailed(Path::new("examples/packages/libc_demo"))
-                .expect("Nova.toml and std modules must load");
+            let (program, _sources) =
+                package::load_detailed(Path::new("examples/packages/libc_demo"))
+                    .expect("Nova.toml and std modules must load");
             let linked = surface::lower(&program).expect("resolve libc module public externs");
             let typed = hir::lower(&linked).expect("type-check libc and std::old::io pack");
             let mir = mir::lower(&typed).expect("lower libc to MIR");
@@ -229,7 +230,6 @@ fn mutable_byte_pointers_support_indexed_writes() {
     assert!(ir.contains("getelementptr inbounds i8, ptr"), "{ir}");
     assert!(ir.contains("store i8 65"), "{ir}");
 }
-
 
 #[test]
 fn c_string_literal_contextual_decay_works_for_local_and_call_arguments() {

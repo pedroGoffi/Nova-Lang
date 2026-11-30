@@ -1,0 +1,140 @@
+use std::core::types::Size;
+use std::core::option::Option;
+use std::text::string::String;
+use super::chars;
+use super::source::{SourceLocation, Span};
+
+// An owning cursor avoids dangling source references. Marks are plain source
+// locations and can be restored for parser lookahead/backtracking.
+pub class Cursor {
+    source: String,
+    offset: Size,
+    line: Size,
+    column: Size
+}
+
+impl Cursor {
+    pub static fn new(source: str) -> Cursor {
+        return new Cursor {
+            source: String::from(source),
+            offset: 0 as Size,
+            line: 0 as Size,
+            column: 0 as Size
+        };
+    }
+
+    pub fn len(self: &Self) -> Size { return self.source.len(); }
+    pub fn is_eof(self: &Self) -> bool { return self.offset >= self.source.len(); }
+
+    pub fn location(self: &Self) -> SourceLocation {
+        return new SourceLocation { offset: self.offset, line: self.line, column: self.column };
+    }
+
+    pub fn mark(self: &Self) -> SourceLocation { return self.location(); }
+
+    pub fn restore(self: &mut Self, mark: SourceLocation) -> () {
+        if mark.offset > self.source.len() { std::core::panic::fail("cursor mark out of bounds"); }
+        self.offset = mark.offset;
+        self.line = mark.line;
+        self.column = mark.column;
+        return;
+    }
+
+    pub fn span_from(self: &Self, start: SourceLocation) -> Span {
+        return Span::new(start, self.location());
+    }
+
+    pub fn peek(self: &Self) -> Option<u8> { return self.peek_n(0 as Size); }
+
+    pub fn peek_n(self: &Self, distance: Size) -> Option<u8> {
+        let target = self.offset + distance;
+        if target >= self.source.len() { return None; }
+        return Some(self.source.byte_at(target));
+    }
+
+    pub fn advance(self: &mut Self) -> Option<u8> {
+        if self.is_eof() { return None; }
+        let value = self.source.byte_at(self.offset);
+        self.offset += 1;
+        if value == 10 {
+            self.line += 1;
+            self.column = 0 as Size;
+        } else {
+            self.column += 1;
+        }
+        return Some(value);
+    }
+
+    pub fn consume(self: &mut Self, expected: u8) -> bool {
+        match self.peek() {
+            Some(value) => { if value == expected { self.advance(); return true; } }
+            None => { return false; }
+        }
+        return false;
+    }
+
+    pub fn starts_with(self: &Self, expected: str) -> bool {
+        let count = std::core::text_size(expected);
+        if self.offset + count > self.source.len() { return false; }
+        let mut index: Size = 0 as Size;
+        while index < count {
+            if self.source.byte_at(self.offset + index) != std::core::text::byte_at(expected, index) {
+                return false;
+            }
+            index += 1;
+        }
+        return true;
+    }
+
+    pub fn consume_text(self: &mut Self, expected: str) -> bool {
+        if !self.starts_with(expected) { return false; }
+        let mut remaining = std::core::text_size(expected);
+        while remaining > 0 { self.advance(); remaining -= 1; }
+        return true;
+    }
+
+    pub fn skip_whitespace(self: &mut Self) -> Span {
+        let start = self.location();
+        while !self.is_eof() {
+            match self.peek() {
+                Some(value) => { if !chars::is_space(value) { break; } self.advance(); }
+                None => { break; }
+            }
+        }
+        return self.span_from(start);
+    }
+
+    pub fn scan_identifier(self: &mut Self) -> Span {
+        let start = self.location();
+        match self.peek() {
+            Some(value) => { if !chars::is_identifier_start(value) { return self.span_from(start); } }
+            None => { return self.span_from(start); }
+        }
+        self.advance();
+        while !self.is_eof() {
+            match self.peek() {
+                Some(value) => { if !chars::is_identifier_continue(value) { break; } self.advance(); }
+                None => { break; }
+            }
+        }
+        return self.span_from(start);
+    }
+
+    pub fn scan_digits(self: &mut Self) -> Span {
+        let start = self.location();
+        while !self.is_eof() {
+            match self.peek() {
+                Some(value) => { if !chars::is_digit(value) { break; } self.advance(); }
+                None => { break; }
+            }
+        }
+        return self.span_from(start);
+    }
+
+    pub fn text(self: &Self, span: Span) -> String {
+        if span.end.offset > self.source.len() || span.start.offset > span.end.offset {
+            std::core::panic::fail("cursor span out of bounds");
+        }
+        return self.source.substring(span.start.offset, span.byte_len());
+    }
+}

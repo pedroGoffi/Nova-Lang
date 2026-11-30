@@ -1,0 +1,41 @@
+use std::collections::queue::Queue;
+use std::collections::vec::Vec;
+use std::core::types::Size;
+
+pub struct NodeId { pub index: Size }
+pub class Graph<T> { nodes: Vec<T>, edges: Vec<Vec<Size> > }
+impl<T> Graph<T> {
+    static fn new() -> Self { return new Graph<T> { nodes: Vec::new::<T>(), edges: Vec::new::<Vec<Size> >() }; }
+    fn add_node(self: &mut Graph<T>, value: T) -> NodeId {
+        let id = new NodeId { index: self.nodes.len() }; self.nodes.push(value); self.edges.push(Vec::new::<Size>()); return id;
+    }
+    fn add_edge(self: &mut Graph<T>, from: NodeId, to: NodeId) -> () {
+        let edge_list = self.edges.get_mut(from.index as i64);
+        edge_list.push(to.index);
+        return;
+    }
+    fn node(self: &Graph<T>, id: NodeId) -> &T { return self.nodes.get_ref(id.index as i64); }
+    fn len(self: &Graph<T>) -> Size { return self.nodes.len(); }
+}
+
+pub class WorkQueue<T> { queue: Queue<T> }
+impl<T> WorkQueue<T> {
+    static fn new() -> Self { return new WorkQueue<T> { queue: Queue::new::<T>() }; }
+    fn push(self: &mut WorkQueue<T>, value: T) -> () { self.queue.push(value); return; }
+    fn pop(self: &mut WorkQueue<T>) -> T { return self.queue.pop(); }
+    fn is_empty(self: &WorkQueue<T>) -> bool { return self.queue.is_empty(); }
+}
+
+pub class DependencyGraph { graph: Graph<Size> }
+impl DependencyGraph {
+    static fn new() -> Self { return new DependencyGraph { graph: Graph::new::<Size>() }; }
+    fn add(self: &mut DependencyGraph, value: Size) -> NodeId { return self.graph.add_node(value); }
+    fn depends_on(self: &mut DependencyGraph, node: NodeId, dependency: NodeId) -> () { self.graph.add_edge(dependency, node); return; }
+}
+
+pub class TopologicalSort { order: Vec<Size> }
+impl TopologicalSort {
+    static fn new() -> Self { return new TopologicalSort { order: Vec::new::<Size>() }; }
+    fn push(self: &mut TopologicalSort, node: NodeId) -> () { self.order.push(node.index); return; }
+    fn values(self: &TopologicalSort) -> &Vec<Size> { return &self.order; }
+}

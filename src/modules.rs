@@ -53,6 +53,77 @@ fn pub_wrap(item: Item, public: bool) -> Item {
         item
     }
 }
+
+fn split_use_group(body: &str) -> Vec<String> {
+    let mut result = Vec::new();
+    let mut depth = 0usize;
+    let mut start = 0usize;
+    for (index, ch) in body.char_indices() {
+        match ch {
+            '{' => depth += 1,
+            '}' => depth = depth.saturating_sub(1),
+            ',' if depth == 0 => {
+                result.push(body[start..index].trim().to_owned());
+                start = index + 1;
+            }
+            _ => {}
+        }
+    }
+    let tail = body[start..].trim();
+    if !tail.is_empty() {
+        result.push(tail.to_owned());
+    }
+    result
+}
+
+fn split_use_alias(entry: &str) -> (String, Option<String>) {
+    let mut depth = 0usize;
+    let bytes = entry.as_bytes();
+    let mut index = 0usize;
+    while index + 3 <= bytes.len() {
+        match bytes[index] {
+            b'{' => depth += 1,
+            b'}' => depth = depth.saturating_sub(1),
+            b'a' if depth == 0
+                && index > 0
+                && bytes[index - 1].is_ascii_whitespace()
+                && entry[index..].starts_with("as ") =>
+            {
+                return (
+                    entry[..index].trim().to_owned(),
+                    Some(entry[index + 3..].trim().to_owned()),
+                );
+            }
+            _ => {}
+        }
+        index += 1;
+    }
+    (entry.trim().to_owned(), None)
+}
+
+fn expand_use_tree(path: &str, alias: Option<String>) -> Vec<(String, Option<String>)> {
+    let Some(open) = path.find("::{") else {
+        let (path, nested_alias) = split_use_alias(path);
+        return vec![(path, alias.or(nested_alias))];
+    };
+    if !path.ends_with('}') {
+        return vec![(path.to_owned(), alias)];
+    }
+    let prefix = &path[..open];
+    let body = &path[open + 3..path.len() - 1];
+    split_use_group(body)
+        .into_iter()
+        .flat_map(|entry| {
+            let (entry, entry_alias) = split_use_alias(&entry);
+            let full = if entry == "self" {
+                prefix.to_owned()
+            } else {
+                format!("{prefix}::{entry}")
+            };
+            expand_use_tree(&full, entry_alias)
+        })
+        .collect()
+}
 // Embedded standard library is a recursive module tree, not one main.nova.
 // Each file is embedded individually, then resolved through public mod declarations.
 // Generated at compile time from std/src/**/*.nova by build.rs.
@@ -88,18 +159,34 @@ mod embedded_std_registry_tests {
         collect_sources(&base, &base, &mut expected);
         let mut actual = HashSet::new();
         for (path, _) in EMBEDDED_STD {
-            assert!(actual.insert((*path).to_string()), "duplicate embedded std module: {path}");
+            assert!(
+                actual.insert((*path).to_string()),
+                "duplicate embedded std module: {path}"
+            );
         }
-        assert_eq!(actual, expected, "EMBEDDED_STD must match std/src/**/*.nova");
+        assert_eq!(
+            actual, expected,
+            "EMBEDDED_STD must match std/src/**/*.nova"
+        );
     }
 
     #[test]
     fn builtin_char_is_loaded_with_the_standard_library() {
         let mut loader = Loader::default();
-        let _items = loader.embedded_std("std").expect("built-in standard library must load");
-        assert!(loader.module_paths.contains("std::old::char"), "missing std::old::char namespace");
-        assert!(loader.sources.iter().any(|source| source.path == "<builtin:std/src/char.nova>"),
-            "char.nova must be included as its own source");
+        let _items = loader
+            .embedded_std("std")
+            .expect("built-in standard library must load");
+        assert!(
+            loader.module_paths.contains("std::old::char"),
+            "missing std::old::char namespace"
+        );
+        assert!(
+            loader
+                .sources
+                .iter()
+                .any(|source| source.path == "<builtin:std/src/char.nova>"),
+            "char.nova must be included as its own source"
+        );
     }
 }
 
@@ -424,6 +511,109 @@ impl Index {
         }
         Ok(())
     }
+
+    fn register_reexports(&mut self, items: &[Item], ns: &str) -> Result<(), String> {
+        for item in items {
+            let (inner, public) = bare(item);
+            match inner {
+                Item::Namespace { name, items } => {
+                    self.register_reexports(items, &qualified(ns, name))?;
+                }
+                Item::Use { path, alias, at } if public => {
+                    for (path, alias) in expand_use_tree(path, alias.clone()) {
+                        if path.ends_with("::*") {
+                            let module_name = path.trim_end_matches("::*");
+                            let module = self.path(module_name, ns, &HashMap::new());
+                            if !self
+                                .symbols
+                                .get(&module)
+                                .is_some_and(|symbol| symbol.module)
+                            {
+                                return Err(self.error_at(
+                                    ns,
+                                    *at,
+                                    path.len(),
+                                    "NOVA-M011",
+                                    &format!(
+                                        "glob re-export '{path}' does not name a visible module"
+                                    ),
+                                ));
+                            }
+                            let exports = self
+                                .symbols
+                                .iter()
+                                .filter(|(_, symbol)| {
+                                    symbol.owner == module
+                                        && symbol.public
+                                        && symbol.module == false
+                                })
+                                .map(|(path, _)| {
+                                    path.rsplit("::").next().unwrap_or(path).to_owned()
+                                })
+                                .collect::<Vec<_>>();
+                            for name in exports {
+                                self.symbols.insert(
+                                    qualified(ns, &name),
+                                    Symbol {
+                                        public: true,
+                                        owner: ns.into(),
+                                        module: false,
+                                    },
+                                );
+                            }
+                            continue;
+                        }
+                        let target = self.path(&path, ns, &HashMap::new());
+                        let Some(symbol) = self.symbols.get(&target).cloned() else {
+                            return Err(self.error_at(
+                                ns,
+                                *at,
+                                path.len(),
+                                "NOVA-M011",
+                                &format!(
+                                    "cannot resolve re-export '{path}' (resolved as '{target}')"
+                                ),
+                            ));
+                        };
+                        if !self.visible(&target, ns) {
+                            return Err(self.error_at(
+                                ns,
+                                *at,
+                                path.len(),
+                                "NOVA-M008",
+                                &self.privacy_message(&target, ns),
+                            ));
+                        }
+                        let name = alias.clone().unwrap_or_else(|| {
+                            path.rsplit("::").next().unwrap_or(&path).to_owned()
+                        });
+                        let exported = qualified(ns, &name);
+                        if self.symbols.contains_key(&exported) {
+                            return Err(self.error_at(
+                                ns,
+                                *at,
+                                path.len(),
+                                "NOVA-M013",
+                                &format!(
+                                    "re-export '{name}' conflicts with a symbol in this module"
+                                ),
+                            ));
+                        }
+                        self.symbols.insert(
+                            exported,
+                            Symbol {
+                                public: true,
+                                owner: ns.into(),
+                                module: symbol.module,
+                            },
+                        );
+                    }
+                }
+                _ => {}
+            }
+        }
+        Ok(())
+    }
     /// Canonicalize a dependency alias at a namespace boundary, choosing the
     /// longest matching prefix. Rewriting a prefix (rather than entire symbol
     /// names) also works for methods and generic specializations, which are
@@ -467,9 +657,10 @@ impl Index {
             {
                 let legacy = format!("std::old::{rest}");
                 if self.symbols.contains_key(&legacy)
-                    || self.symbols.keys().any(|symbol| {
-                        symbol.starts_with(&format!("{legacy}::"))
-                    })
+                    || self
+                        .symbols
+                        .keys()
+                        .any(|symbol| symbol.starts_with(&format!("{legacy}::")))
                 {
                     return legacy;
                 }
@@ -629,58 +820,119 @@ impl Index {
     // Annotation imports are lexical, just like type/function imports. Do not
     // rewrite compiler attributes (`#[comptime]`, `#[derive]`) unless explicitly
     // imported; custom @decorators are resolved to their defining package.
-    fn annotation_names(&self, attrs:&mut [ast::Attribute], imports:&HashMap<String,String>) {
+    fn annotation_names(&self, attrs: &mut [ast::Attribute], imports: &HashMap<String, String>) {
         for attr in attrs {
             if !attr.name.contains("::") {
-                if let Some(path)=imports.get(&attr.name) { attr.name=path.clone(); }
+                if let Some(path) = imports.get(&attr.name) {
+                    attr.name = path.clone();
+                }
             }
         }
     }
-    fn process_items(&self, items: Vec<Item>, scope: &str) -> Result<Vec<Item>, String> {
+    fn process_items(&self, mut items: Vec<Item>, scope: &str) -> Result<Vec<Item>, String> {
+        // Every application module receives the fixed standard prelude.  Keep
+        // the STD implementation itself explicit so its internal names do not
+        // accidentally become part of its own public lexical scope.
+        if !scope.starts_with("std::")
+            && self.symbols.contains_key("std::core::prelude")
+            && !items.iter().any(
+                |item| matches!(item, Item::Use { path, .. } if path == "std::core::prelude::*"),
+            )
+        {
+            items.insert(
+                0,
+                Item::Use {
+                    path: "std::core::prelude::*".into(),
+                    alias: None,
+                    at: 0,
+                },
+            );
+        }
         let mut imports = HashMap::new();
         for item in &items {
             let (actual, public) = bare(item);
-            let Item::Use { path: name, at } = actual else { continue };
-            if public {
-                return Err(self.error_at(scope,*at,name.len(),"NOVA-M009",
-                    "pub use re-exports are not supported yet; use pub fn or pub mod instead"));
-            }
-            let mut chosen: Vec<(String,String)> = Vec::new();
-            if let Some(module_name) = name.strip_suffix("::*") {
-                let module=self.path(module_name,scope,&HashMap::new());
-                match self.symbols.get(&module) {
-                    Some(symbol) if symbol.module => self.ensure_visible(&module,scope,module_name)?,
-                    _ => return Err(self.error_at(scope,*at,name.len(),"NOVA-M011",
-                        &format!("glob import '{name}' does not name a visible module"))),
-                }
-                for (path, symbol) in &self.symbols {
-                    if symbol.owner == module && symbol.public && self.visible(path,scope) {
-                        chosen.push((path.rsplit("::").next().unwrap_or(path).to_owned(),path.clone()));
+            let Item::Use {
+                path: name,
+                alias,
+                at,
+            } = actual
+            else {
+                continue;
+            };
+            let mut chosen: Vec<(String, String)> = Vec::new();
+            let expanded = expand_use_tree(name, alias.clone());
+            for (name, alias) in expanded {
+                if let Some(module_name) = name.strip_suffix("::*") {
+                    let module = self.path(module_name, scope, &HashMap::new());
+                    match self.symbols.get(&module) {
+                        Some(symbol) if symbol.module => {
+                            self.ensure_visible(&module, scope, module_name)?
+                        }
+                        _ => {
+                            return Err(self.error_at(
+                                scope,
+                                *at,
+                                name.len(),
+                                "NOVA-M011",
+                                &format!("glob import '{name}' does not name a visible module"),
+                            ))
+                        }
                     }
+                    for (path, symbol) in &self.symbols {
+                        if symbol.owner == module && symbol.public && self.visible(path, scope) {
+                            chosen.push((
+                                path.rsplit("::").next().unwrap_or(path).to_owned(),
+                                path.clone(),
+                            ));
+                        }
+                    }
+                    chosen.sort();
+                } else {
+                    let imported_name = name.rsplit("::").next().unwrap_or(&name);
+                    if ["crate", "self", "super"].contains(&imported_name) {
+                        return Err(self.error_at(
+                            scope,
+                            *at,
+                            name.len(),
+                            "NOVA-M010",
+                            "use must end in a symbol name",
+                        ));
+                    }
+                    let dest = self.path(&name, scope, &HashMap::new());
+                    if !self.symbols.contains_key(&dest) {
+                        return Err(self.error_at(
+                            scope,
+                            *at,
+                            name.len(),
+                            "NOVA-M011",
+                            &format!("cannot resolve use '{name}' (resolved as '{dest}')"),
+                        ));
+                    }
+                    self.ensure_visible(&dest, scope, &name)?;
+                    chosen.push((
+                        alias.clone().unwrap_or_else(|| imported_name.to_owned()),
+                        dest,
+                    ));
                 }
-                chosen.sort();
-            } else {
-                let alias=name.rsplit("::").next().unwrap_or(name);
-                if ["crate","self","super"].contains(&alias) {
-                    return Err(self.error_at(scope,*at,name.len(),"NOVA-M010",
-                        "use must end in a symbol name"));
-                }
-                let dest=self.path(name,scope,&HashMap::new());
-                if !self.symbols.contains_key(&dest) {
-                    return Err(self.error_at(scope,*at,name.len(),"NOVA-M011",
-                        &format!("cannot resolve use '{name}' (resolved as '{dest}')")));
-                }
-                self.ensure_visible(&dest,scope,name)?;
-                chosen.push((alias.to_owned(),dest));
             }
-            for (alias,dest) in chosen {
-                if self.symbols.contains_key(&qualified(scope,&alias)) {
-                    return Err(self.error_at(scope,*at,name.len(),"NOVA-M013",
-                        &format!("import '{alias}' conflicts with a symbol defined in this module")));
+            for (alias, dest) in chosen {
+                if !public && self.symbols.contains_key(&qualified(scope, &alias)) {
+                    return Err(self.error_at(
+                        scope,
+                        *at,
+                        name.len(),
+                        "NOVA-M013",
+                        &format!("import '{alias}' conflicts with a symbol defined in this module"),
+                    ));
                 }
-                if imports.insert(alias.clone(),dest).is_some() {
-                    return Err(self.error_at(scope,*at,name.len(),"NOVA-M012",
-                        &format!("duplicate use alias '{alias}'")));
+                if imports.insert(alias.clone(), dest).is_some() {
+                    return Err(self.error_at(
+                        scope,
+                        *at,
+                        name.len(),
+                        "NOVA-M012",
+                        &format!("duplicate use alias '{alias}'"),
+                    ));
                 }
             }
         }
@@ -697,11 +949,20 @@ impl Index {
                 },
                 Item::Function(f) => {
                     let mut f = f.clone();
-                    self.annotation_names(&mut f.attributes,&imports);
+                    self.annotation_names(&mut f.attributes, &imports);
                     for p in &mut f.params {
                         self.ty(&mut p.ty, scope, &imports)?;
                     }
-                    self.ty(&mut f.result, scope, &imports)?;
+                    let inferred_global = f.result == TypeRef::Named("auto".into())
+                        && f.attributes.iter().any(|attribute| {
+                            matches!(
+                                attribute.name.as_str(),
+                                "__nova_global" | "__nova_global_mut"
+                            )
+                        });
+                    if !inferred_global {
+                        self.ty(&mut f.result, scope, &imports)?;
+                    }
                     self.stmts(&mut f.body, scope, &imports)?;
                     self.concept_bounds(&mut f.concept_bounds, scope, &imports)?;
                     Item::Function(f)
@@ -749,13 +1010,13 @@ impl Index {
                 }
                 Item::Struct(s) => {
                     let mut s = s.clone();
-                    self.annotation_names(&mut s.attributes,&imports);
-                    self.concept_bounds(&mut s.concept_bounds,scope,&imports)?;
+                    self.annotation_names(&mut s.attributes, &imports);
+                    self.concept_bounds(&mut s.concept_bounds, scope, &imports)?;
                     for field in &mut s.fields {
-                        self.annotation_names(&mut field.attributes,&imports);
+                        self.annotation_names(&mut field.attributes, &imports);
                         self.ty(&mut field.ty, scope, &imports)?;
-                        if let Some(default)=&mut field.default {
-                            self.expr(default,scope,&imports)?;
+                        if let Some(default) = &mut field.default {
+                            self.expr(default, scope, &imports)?;
                         }
                     }
                     if let Some(parent) = &mut s.parent {
@@ -765,7 +1026,7 @@ impl Index {
                 }
                 Item::Enum(e) => {
                     let mut e = e.clone();
-                    self.concept_bounds(&mut e.concept_bounds,scope,&imports)?;
+                    self.concept_bounds(&mut e.concept_bounds, scope, &imports)?;
                     for v in &mut e.variants {
                         for t in &mut v.payload {
                             self.ty(t, scope, &imports)?;
@@ -825,7 +1086,7 @@ impl Index {
                         self.ensure_visible(trait_name, scope, &original)?;
                     }
                     for method in &mut i.methods {
-                        self.annotation_names(&mut method.attributes,&imports);
+                        self.annotation_names(&mut method.attributes, &imports);
                         for p in &mut method.params {
                             self.ty(&mut p.ty, scope, &imports)?;
                         }
@@ -919,7 +1180,9 @@ impl Index {
                     self.ty_in_scope(arg, scope, imports, type_parameters)?;
                 }
             }
-            ast::ConceptExpr::Not(x) => self.concept_predicate(x, scope, imports, type_parameters)?,
+            ast::ConceptExpr::Not(x) => {
+                self.concept_predicate(x, scope, imports, type_parameters)?
+            }
             ast::ConceptExpr::And(a, b) | ast::ConceptExpr::Or(a, b) => {
                 self.concept_predicate(a, scope, imports, type_parameters)?;
                 self.concept_predicate(b, scope, imports, type_parameters)?;
@@ -930,9 +1193,13 @@ impl Index {
                 }
                 for rule in rules {
                     match rule {
-                        ast::Requirement::AssociatedType { .. } => {},
-                        ast::Requirement::Method { arguments, result, .. }
-                        | ast::Requirement::StaticMethod { arguments, result, .. } => {
+                        ast::Requirement::AssociatedType { .. } => {}
+                        ast::Requirement::Method {
+                            arguments, result, ..
+                        }
+                        | ast::Requirement::StaticMethod {
+                            arguments, result, ..
+                        } => {
                             for argument in arguments {
                                 self.ty_in_scope(argument, scope, imports, type_parameters)?;
                             }
@@ -987,9 +1254,7 @@ impl Index {
                 // In particular, inside `std::old::char` a `char` annotation and
                 // a character literal must not become `std::old::char` (the module).
                 // Generic parameters keep their own lexical priority.
-                if type_parameters.contains(name)
-                    || crate::types::is_primitive_type_name(name)
-                {
+                if type_parameters.contains(name) || crate::types::is_primitive_type_name(name) {
                     return Ok(());
                 }
                 let raw = name.clone();
@@ -1009,8 +1274,11 @@ impl Index {
                 }
             }
             TypeRef::Array(inner, _)
+            | TypeRef::Slice(inner)
             | TypeRef::Pointer { inner, .. }
-            | TypeRef::Reference { inner, .. } => self.ty_in_scope(inner, scope, imports, type_parameters)?,
+            | TypeRef::Reference { inner, .. } => {
+                self.ty_in_scope(inner, scope, imports, type_parameters)?
+            }
             TypeRef::Function { params, result } => {
                 for p in params {
                     self.ty_in_scope(p, scope, imports, type_parameters)?;
@@ -1027,14 +1295,17 @@ impl Index {
         imports: &HashMap<String, String>,
     ) -> Result<(), String> {
         match e {
-            Expr::Var(name) if name.contains("::") => {
+            Expr::Var(name) if name.contains("::") || imports.contains_key(name) => {
                 let raw = name.clone();
                 let target = self.path(name, scope, imports);
                 self.ensure_visible(&target, scope, &raw)?;
                 *name = target;
             }
             Expr::MacroCall(name, _)
-                if matches!(name.as_str(), "format" | "print" | "println" | "eprint" | "eprintln") => {}
+                if matches!(
+                    name.as_str(),
+                    "format" | "print" | "println" | "eprint" | "eprintln"
+                ) => {}
             Expr::Call(name, _)
             | Expr::MacroCall(name, _)
             | Expr::GenericCall(name, _, _)
@@ -1048,7 +1319,11 @@ impl Index {
             _ => {}
         }
         match e {
-            Expr::If { condition, then_body, else_body } => {
+            Expr::If {
+                condition,
+                then_body,
+                else_body,
+            } => {
                 self.expr(condition, scope, imports)?;
                 self.stmts(then_body, scope, imports)?;
                 self.stmts(else_body, scope, imports)?;
@@ -1103,6 +1378,11 @@ impl Index {
                 self.expr(a, scope, imports)?;
                 self.expr(b, scope, imports)?;
             }
+            Expr::Slice { value, start, end } => {
+                self.expr(value, scope, imports)?;
+                self.expr(start, scope, imports)?;
+                self.expr(end, scope, imports)?;
+            }
             Expr::Array(values) => {
                 for value in values {
                     self.expr(value, scope, imports)?;
@@ -1148,7 +1428,8 @@ impl Index {
                 | Stmt::FieldSet { value, .. }
                 | Stmt::DerefSet { value, .. }
                 | Stmt::CompoundSet { value, .. }
-                | Stmt::Expr(value) | Stmt::Tail(value)
+                | Stmt::Expr(value)
+                | Stmt::Tail(value)
                 | Stmt::Defer(value) => self.expr(value, scope, imports)?,
                 Stmt::Return(Some(value)) => self.expr(value, scope, imports)?,
                 Stmt::If {
@@ -1223,6 +1504,7 @@ pub fn link(program: ast::Program, loader: &Loader) -> Result<ast::Program, Stri
         ..Index::default()
     };
     index.register(&program.items, "")?;
+    index.register_reexports(&program.items, "")?;
     Ok(ast::Program {
         items: index.process_items(program.items, "")?,
     })
@@ -1267,7 +1549,11 @@ mod builtin_instance_resolution_tests {
             "std::old::string::String"
         );
         assert_eq!(
-            index.path("std::old::string::String", "frame::web::view::html", &imports),
+            index.path(
+                "std::old::string::String",
+                "frame::web::view::html",
+                &imports
+            ),
             "std::old::string::String"
         );
         assert_eq!(
@@ -1292,15 +1578,26 @@ mod builtin_instance_resolution_tests {
         let mut index = Index::default();
         index.symbols.insert(
             "std::old::char".into(),
-            Symbol { public: true, owner: "std".into(), module: true },
+            Symbol {
+                public: true,
+                owner: "std".into(),
+                module: true,
+            },
         );
         index.symbols.insert(
             "std::old::char::is_ascii".into(),
-            Symbol { public: true, owner: "std::old::char".into(), module: false },
+            Symbol {
+                public: true,
+                owner: "std::old::char".into(),
+                module: false,
+            },
         );
         let imports = HashMap::new();
         // Module paths are still valid in expression positions.
-        assert_eq!(index.path("char::is_ascii", "std", &imports), "std::old::char::is_ascii");
+        assert_eq!(
+            index.path("char::is_ascii", "std", &imports),
+            "std::old::char::is_ascii"
+        );
         // But the primitive type must never be rewritten to a module path.
         let mut ty = TypeRef::Named("char".into());
         index.ty(&mut ty, "std::old::char", &imports).unwrap();
@@ -1317,21 +1614,32 @@ mod builtin_instance_resolution_tests {
             Box::new(Expr::Str("'\\u{007F}'".into())),
             TypeRef::Named("char".into()),
         );
-        index.expr(&mut literal, "std::old::char", &imports).unwrap();
+        index
+            .expr(&mut literal, "std::old::char", &imports)
+            .unwrap();
         assert!(matches!(literal, Expr::Cast(_, TypeRef::Named(ref n)) if n == "char"));
         // Explicit paths keep the independently named module accessible.
         let mut qualified_type = TypeRef::Named("std::old::char".into());
-        index.ty(&mut qualified_type, "std::old::char", &imports).unwrap();
+        index
+            .ty(&mut qualified_type, "std::old::char", &imports)
+            .unwrap();
         assert!(matches!(qualified_type, TypeRef::Named(ref n) if n == "std::old::char"));
     }
 
     #[test]
     fn builtin_type_names_stay_stable_in_module_scopes() {
         let index = Index::default();
-        for name in ["()", "bool", "char", "str", "i8", "u16", "i64", "u64", "f32", "f64", "isize", "usize"] {
+        for name in [
+            "()", "bool", "char", "str", "i8", "u16", "i64", "u64", "f32", "f64", "isize", "usize",
+        ] {
             let mut ty = TypeRef::Named(name.into());
-            index.ty(&mut ty, "std::old::char", &HashMap::new()).unwrap();
-            assert!(matches!(&ty, TypeRef::Named(n) if n == name), "{name} became {ty:?}");
+            index
+                .ty(&mut ty, "std::old::char", &HashMap::new())
+                .unwrap();
+            assert!(
+                matches!(&ty, TypeRef::Named(n) if n == name),
+                "{name} became {ty:?}"
+            );
         }
         assert!(!crate::types::is_primitive_type_name("std::old::char"));
         assert!(!crate::types::is_primitive_type_name("String"));
@@ -1369,7 +1677,11 @@ mod builtin_instance_resolution_tests {
             )
             .is_ok());
         assert!(index
-            .ensure_visible(&resolved, "nexo::app", "std::abi::native::task::native_spawn")
+            .ensure_visible(
+                &resolved,
+                "nexo::app",
+                "std::abi::native::task::native_spawn"
+            )
             .is_err());
     }
 }

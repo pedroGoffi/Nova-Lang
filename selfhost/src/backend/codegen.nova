@@ -1,0 +1,1077 @@
+// Stable backend facade during the migration of the implementation.
+use frontend::lowering::LoweringResult;
+use frontend::codegen::{CodegenResult, CodegenDiagnostic, InstructionKind};
+use frontend::ast::{Diagnostic, DiagnosticSeverity, Span};
+use frontend::typecheck::SemanticType;
+use std::core::types::Size;
+use std::core::option::Option;
+use std::core::value::Display;
+use std::collections::vec::Vec;
+use std::text::string::String;
+
+pub enum BytecodeOp {
+    EnterFunction,
+    LeaveFunction,
+    Bind,
+    Return,
+    Const,
+    Load,
+    Store,
+    Unary,
+    Binary,
+    Call,
+    CallIndirect,
+    Aggregate,
+    FieldLoad,
+    IndexLoad,
+    Cast,
+    BeginBlock,
+    EndBlock,
+    BranchIf,
+    Jump,
+    LoopStart,
+    Break,
+    Continue,
+    Other
+}
+
+impl Display for BytecodeOp {
+    fn to_string(self: &Self) -> str {
+        match self {
+            BytecodeOp::EnterFunction => { return "enter_function"; },
+            BytecodeOp::LeaveFunction => { return "leave_function"; },
+            BytecodeOp::Bind => { return "bind"; },
+            BytecodeOp::Return => { return "return"; },
+            BytecodeOp::Const => { return "const"; },
+            BytecodeOp::Load => { return "load"; },
+            BytecodeOp::Store => { return "store"; },
+            BytecodeOp::Unary => { return "unary"; },
+            BytecodeOp::Binary => { return "binary"; },
+            BytecodeOp::Call => { return "call"; },
+            BytecodeOp::CallIndirect => { return "call_indirect"; },
+            BytecodeOp::Aggregate => { return "aggregate"; },
+            BytecodeOp::FieldLoad => { return "field_load"; },
+            BytecodeOp::IndexLoad => { return "index_load"; },
+            BytecodeOp::Cast => { return "cast"; },
+            BytecodeOp::BeginBlock => { return "begin_block"; },
+            BytecodeOp::EndBlock => { return "end_block"; },
+            BytecodeOp::BranchIf => { return "branch_if"; },
+            BytecodeOp::Jump => { return "jump"; },
+            BytecodeOp::LoopStart => { return "loop_start"; },
+            BytecodeOp::Break => { return "break"; },
+            BytecodeOp::Continue => { return "continue"; },
+            BytecodeOp::Other => { return "other"; }
+        }
+    }
+}
+
+pub class BytecodeInstruction {
+    pub op: BytecodeOp,
+    pub function_id: Size,
+    pub block_id: Size,
+    pub operands: Vec<Size>,
+    pub result: Option<Size>,
+    pub value_type: SemanticType,
+    pub constant: Option<Size>,
+    pub target: Option<Size>,
+    pub true_target: Option<Size>,
+    pub detail: String
+}
+
+pub class BytecodeConstant {
+    pub id: Size,
+    pub representation: String
+}
+
+pub class BytecodeFunction {
+    pub id: Size,
+    pub name: String,
+    pub entry: Option<Size>,
+    pub instruction_count: Size
+}
+
+pub class BytecodeModule {
+    pub instructions: Vec<BytecodeInstruction>,
+    pub constants: Vec<BytecodeConstant>,
+    pub functions: Vec<BytecodeFunction>,
+    pub valid: bool
+}
+
+pub enum RuntimeValue {
+    Integer(i64),
+    Boolean(bool),
+    Text(String),
+    Literal(String),
+    Unit
+}
+
+impl RuntimeValue {
+    pub fn render(self: &Self) -> String {
+        match self {
+            RuntimeValue::Integer(value) => { return format!("{}", *value); },
+            RuntimeValue::Boolean(value) => {
+                if *value { return String::from("true"); }
+                return String::from("false");
+            },
+            RuntimeValue::Text(value) => { return String::from(value.as_str()); },
+            RuntimeValue::Literal(value) => { return String::from(value.as_str()); },
+            RuntimeValue::Unit => { return String::from("unit"); }
+        }
+    }
+}
+
+pub class RuntimeSlot {
+    pub value_id: Size,
+    pub value: RuntimeValue,
+    pub value_type: SemanticType
+}
+
+// Names and value IDs stay separate: an alias lets `load` preserve the original
+// runtime value without copying an enum payload out of the owning frame.
+pub class RuntimeBinding {
+    pub name: String,
+    pub value_id: Size
+}
+
+pub class RuntimeAlias {
+    pub value_id: Size,
+    pub source_id: Size
+}
+
+pub class ExecutionFrame {
+    pub function_id: Size,
+    pub instruction_pointer: Size,
+    pub values: Vec<RuntimeSlot>,
+    pub bindings: Vec<RuntimeBinding>,
+    pub aliases: Vec<RuntimeAlias>
+}
+
+pub class BytecodeExecution {
+    // Execution results cross the VM API as owned display text. Runtime slots
+    // retain RuntimeValue, avoiding a borrowed enum payload escaping a frame.
+    pub value: Option<String>,
+    pub valid: bool,
+    pub errors: Vec<String>
+}
+
+impl BytecodeModule {
+    pub fn instruction_count(self: &Self) -> Size {
+        return self.instructions.len();
+    }
+
+    pub fn constant_count(self: &Self) -> Size {
+        return self.constants.len();
+    }
+
+    pub fn function_count(self: &Self) -> Size {
+        return self.functions.len();
+    }
+
+    pub fn render(self: &Self) -> String {
+        let mut output = String::new();
+        let mut constant_index: i64 = 0;
+        while constant_index < self.constants.len() as i64 {
+            let constant = self.constants.get_ref(constant_index);
+            output.append(format!("const {} {}\n", constant.id, constant.representation.as_str()).as_str());
+            constant_index += 1;
+        }
+        let mut function_index: i64 = 0;
+        while function_index < self.functions.len() as i64 {
+            let function = self.functions.get_ref(function_index);
+            match function.entry {
+                Some(entry) => { output.append(format!("function {} {} entry={} instructions={}\n", function.id, function.name.as_str(), entry, function.instruction_count).as_str()); },
+                None => { output.append(format!("function {} {} entry=none instructions={}\n", function.id, function.name.as_str(), function.instruction_count).as_str()); }
+            }
+            function_index += 1;
+        }
+        let mut index: i64 = 0;
+        while index < self.instructions.len() as i64 {
+            let instruction = self.instructions.get_ref(index);
+            let true_target = match instruction.true_target {
+                Some(target) => { format!(" true_target={}", target) },
+                None => { String::new() }
+            };
+            match instruction.constant {
+                Some(constant) => {
+                    match instruction.target {
+                        Some(target) => { output.append(format!("{} fn={} block={} operands={} constant={} target={} detail={}{}\n", instruction.op.to_string(), instruction.function_id, instruction.block_id, instruction.operands.len(), constant, target, instruction.detail.as_str(), true_target.as_str()).as_str()); },
+                        None => { output.append(format!("{} fn={} block={} operands={} constant={} detail={}{}\n", instruction.op.to_string(), instruction.function_id, instruction.block_id, instruction.operands.len(), constant, instruction.detail.as_str(), true_target.as_str()).as_str()); }
+                    }
+                },
+                None => {
+                    match instruction.target {
+                        Some(target) => { output.append(format!("{} fn={} block={} operands={} target={} detail={}{}\n", instruction.op.to_string(), instruction.function_id, instruction.block_id, instruction.operands.len(), target, instruction.detail.as_str(), true_target.as_str()).as_str()); },
+                        None => { output.append(format!("{} fn={} block={} operands={} detail={}{}\n", instruction.op.to_string(), instruction.function_id, instruction.block_id, instruction.operands.len(), instruction.detail.as_str(), true_target.as_str()).as_str()); }
+                    }
+                }
+            }
+            index += 1;
+        }
+        return output;
+    }
+}
+
+pub class BackendModule {
+    pub result: CodegenResult,
+    pub bytecode: BytecodeModule
+}
+
+impl BackendModule {
+    pub fn is_valid(self: &Self) -> bool {
+        return self.result.valid;
+    }
+
+    pub fn render(self: &Self) -> String {
+        return String::from(self.result.output.as_str());
+    }
+
+    pub fn function_count(self: &Self) -> Size {
+        return self.result.function_count;
+    }
+
+    pub fn error_count(self: &Self) -> Size {
+        return self.result.errors.len();
+    }
+
+    pub fn error_message(self: &Self, index: Size) -> String {
+        let diagnostic = self.result.errors.get_ref(index as i64);
+        return String::from(diagnostic.message.as_str());
+    }
+
+    pub fn diagnostic_at(self: &Self, index: Size) -> Diagnostic {
+        let diagnostic = self.result.errors.get_ref(index as i64);
+        let span = &diagnostic.span;
+        return new Diagnostic {
+            severity: DiagnosticSeverity::Error,
+            message: String::from(diagnostic.message.as_str()),
+            span: new Span {
+                start_offset: span.start_offset,
+                end_offset: span.end_offset,
+                start_line: span.start_line,
+                start_column: span.start_column,
+                end_line: span.end_line,
+                end_column: span.end_column
+            }
+        };
+    }
+
+    pub fn render_labels(self: &Self) -> String {
+        return self.result.render_labels();
+    }
+
+    pub fn control_target_count(self: &Self) -> Size {
+        return self.result.control_targets.len();
+    }
+
+    pub fn local_count(self: &Self) -> Size {
+        return self.result.locals.len();
+    }
+
+    pub fn bytecode_instruction_count(self: &Self) -> Size {
+        return self.bytecode.instruction_count();
+    }
+
+    pub fn function_id_by_name(self: &Self, name: str) -> Option<Size> {
+        return bytecode_function_id(&self.bytecode, name);
+    }
+
+    pub fn render_bytecode(self: &Self) -> String {
+        return self.bytecode.render();
+    }
+
+    pub fn bytecode_constant_count(self: &Self) -> Size {
+        return self.bytecode.constant_count();
+    }
+
+    pub fn execute_function(self: &Self, function_id: Size) -> BytecodeExecution {
+        return execute_function(&self.bytecode, function_id);
+    }
+}
+
+pub fn emit(lowered: &LoweringResult) -> CodegenResult {
+    return frontend::codegen::emit(lowered);
+}
+
+fn has_label_id(module: &CodegenResult, id: Size) -> bool {
+    let mut index: i64 = 0;
+    while index < module.labels.len() as i64 {
+        if module.labels.get_ref(index).id == id { return true; }
+        index += 1;
+    }
+    return false;
+}
+
+fn validate_function_symbols(module: &mut CodegenResult) -> () {
+    let mut index: i64 = 0;
+    while index < module.function_symbols.len() as i64 {
+        let current = module.function_symbols.get_ref(index);
+        let current_id = current.id;
+        let current_name = String::from(current.name.as_str());
+        let mut prior_index: i64 = 0;
+        while prior_index < index {
+            let prior = module.function_symbols.get_ref(prior_index);
+            let prior_id = prior.id;
+            let prior_name = String::from(prior.name.as_str());
+            if prior_id == current_id {
+                module.errors.push(CodegenDiagnostic::unknown(format!("duplicate backend function id {}", current_id)));
+            }
+            if std::text::string::equals_text(prior_name.as_str(), current_name.as_str()) {
+                module.errors.push(CodegenDiagnostic::unknown(format!("duplicate backend function symbol {}", current_name.as_str())));
+            }
+            prior_index += 1;
+        }
+        index += 1;
+    }
+    return;
+}
+
+fn validate_control_targets(module: &mut CodegenResult) -> () {
+    let mut index: i64 = 0;
+    while index < module.control_targets.len() as i64 {
+        let target = module.control_targets.get_ref(index);
+        let target_id = target.target_id;
+        let target_label = String::from(target.target_label.as_str());
+        if !has_label_id(module, target_id) {
+            module.errors.push(CodegenDiagnostic::unknown(format!("backend control target {} references missing label id {}", target_label.as_str(), target_id)));
+        }
+        index += 1;
+    }
+    return;
+}
+
+fn validate_locals(module: &mut CodegenResult) -> () {
+    let mut index: i64 = 0;
+    while index < module.locals.len() as i64 {
+        let current = module.locals.get_ref(index);
+        let current_function_id = current.function_id;
+        let current_id = current.id;
+        let mut prior_index: i64 = 0;
+        while prior_index < index {
+            let prior = module.locals.get_ref(prior_index);
+            let prior_function_id = prior.function_id;
+            let prior_id = prior.id;
+            if prior_function_id == current_function_id && prior_id == current_id {
+                module.errors.push(CodegenDiagnostic::unknown(format!("duplicate local id {} in function {}", current_id, current_function_id)));
+            }
+            prior_index += 1;
+        }
+        index += 1;
+    }
+    return;
+}
+
+fn validate_module(module: &mut CodegenResult) -> () {
+    let error_count = module.errors.len();
+    validate_function_symbols(module);
+    validate_control_targets(module);
+    validate_locals(module);
+    if module.errors.len() > error_count { module.valid = false; }
+    return;
+}
+
+fn bytecode_op(kind: &InstructionKind) -> BytecodeOp {
+    match kind {
+        InstructionKind::BeginFunction => { return BytecodeOp::EnterFunction; },
+        InstructionKind::EndFunction => { return BytecodeOp::LeaveFunction; },
+        InstructionKind::Binding => { return BytecodeOp::Bind; },
+        InstructionKind::Return => { return BytecodeOp::Return; },
+        InstructionKind::Const => { return BytecodeOp::Const; },
+        InstructionKind::Load => { return BytecodeOp::Load; },
+        InstructionKind::Store => { return BytecodeOp::Store; },
+        InstructionKind::Unary => { return BytecodeOp::Unary; },
+        InstructionKind::Binary => { return BytecodeOp::Binary; },
+        InstructionKind::Call => { return BytecodeOp::Call; },
+        InstructionKind::CallIndirect => { return BytecodeOp::CallIndirect; },
+        InstructionKind::Aggregate => { return BytecodeOp::Aggregate; },
+        InstructionKind::FieldLoad => { return BytecodeOp::FieldLoad; },
+        InstructionKind::IndexLoad => { return BytecodeOp::IndexLoad; },
+        InstructionKind::Cast => { return BytecodeOp::Cast; },
+        InstructionKind::BlockStart => { return BytecodeOp::BeginBlock; },
+        InstructionKind::ElseBlockStart => { return BytecodeOp::BeginBlock; },
+        InstructionKind::BlockEnd => { return BytecodeOp::EndBlock; },
+        InstructionKind::BranchIf => { return BytecodeOp::BranchIf; },
+        InstructionKind::Jump => { return BytecodeOp::Jump; },
+        InstructionKind::LoopStart => { return BytecodeOp::LoopStart; },
+        InstructionKind::Break => { return BytecodeOp::Break; },
+        InstructionKind::Continue => { return BytecodeOp::Continue; },
+        _ => { return BytecodeOp::Other; }
+    }
+}
+
+fn copy_operands(source: &Vec<Size>) -> Vec<Size> {
+    let mut operands = Vec::new::<Size>();
+    let mut index: i64 = 0;
+    while index < source.len() as i64 {
+        operands.push(source.get(index));
+        index += 1;
+    }
+    return operands;
+}
+
+fn constant_id(constants: &Vec<BytecodeConstant>, representation: str) -> Option<Size> {
+    let mut index: i64 = 0;
+    while index < constants.len() as i64 {
+        let constant = constants.get_ref(index);
+        if std::text::string::equals_text(constant.representation.as_str(), representation) { return Some(constant.id); }
+        index += 1;
+    }
+    return None;
+}
+
+fn collect_constants(module: &CodegenResult) -> Vec<BytecodeConstant> {
+    let mut constants = Vec::new::<BytecodeConstant>();
+    let mut index: i64 = 0;
+    while index < module.instructions.len() as i64 {
+        let instruction = module.instructions.get_ref(index);
+        match instruction.kind {
+            InstructionKind::Const => {
+                match constant_id(&constants, instruction.detail.as_str()) {
+                    Some(_) => {},
+                    None => { constants.push(new BytecodeConstant { id: constants.len(), representation: String::from(instruction.detail.as_str()) }); }
+                }
+            },
+            _ => {}
+        }
+        index += 1;
+    }
+    return constants;
+}
+
+fn instruction_constant(kind: &InstructionKind, constants: &Vec<BytecodeConstant>, detail: str) -> Option<Size> {
+    match kind {
+        InstructionKind::Const => { return constant_id(constants, detail); },
+        _ => { return None; }
+    }
+}
+
+fn label_instruction_index(module: &CodegenResult, label_id: Size) -> Option<Size> {
+    let mut index: i64 = 0;
+    while index < module.labels.len() as i64 {
+        let label = module.labels.get_ref(index);
+        if label.id == label_id { return Some(label.instruction_index); }
+        index += 1;
+    }
+    return None;
+}
+
+fn instruction_target(module: &CodegenResult, instruction_index: Size) -> Option<Size> {
+    let mut index: i64 = 0;
+    while index < module.control_targets.len() as i64 {
+        let control_target = module.control_targets.get_ref(index);
+        if control_target.instruction_index == instruction_index {
+            return label_instruction_index(module, control_target.target_id);
+        }
+        index += 1;
+    }
+    return None;
+}
+
+fn instruction_true_target(kind: &InstructionKind, instruction_index: Size, instruction_count: Size) -> Option<Size> {
+    match kind {
+        InstructionKind::BranchIf => {
+            let target = instruction_index + 1;
+            if target < instruction_count { return Some(target); }
+            return None;
+        },
+        _ => { return None; }
+    }
+}
+
+fn function_entry(instructions: &Vec<BytecodeInstruction>, function_id: Size) -> Option<Size> {
+    let mut index: i64 = 0;
+    while index < instructions.len() as i64 {
+        let instruction = instructions.get_ref(index);
+        if instruction.function_id == function_id {
+            match instruction.op {
+                BytecodeOp::EnterFunction => { return Some(index as Size); },
+                _ => {}
+            }
+        }
+        index += 1;
+    }
+    return None;
+}
+
+fn function_instruction_count(instructions: &Vec<BytecodeInstruction>, function_id: Size) -> Size {
+    let mut count: Size = 0;
+    let mut index: i64 = 0;
+    while index < instructions.len() as i64 {
+        if instructions.get_ref(index).function_id == function_id { count += 1; }
+        index += 1;
+    }
+    return count;
+}
+
+fn collect_functions(module: &CodegenResult, instructions: &Vec<BytecodeInstruction>) -> Vec<BytecodeFunction> {
+    let mut functions = Vec::new::<BytecodeFunction>();
+    let mut index: i64 = 0;
+    while index < module.function_symbols.len() as i64 {
+        let symbol = module.function_symbols.get_ref(index);
+        functions.push(new BytecodeFunction {
+            id: symbol.id,
+            name: String::from(symbol.name.as_str()),
+            entry: function_entry(instructions, symbol.id),
+            instruction_count: function_instruction_count(instructions, symbol.id)
+        });
+        index += 1;
+    }
+    return functions;
+}
+
+fn has_constant_id(constants: &Vec<BytecodeConstant>, id: Size) -> bool {
+    let mut index: i64 = 0;
+    while index < constants.len() as i64 {
+        if constants.get_ref(index).id == id { return true; }
+        index += 1;
+    }
+    return false;
+}
+
+fn has_function_id(functions: &Vec<BytecodeFunction>, id: Size) -> bool {
+    let mut index: i64 = 0;
+    while index < functions.len() as i64 {
+        if functions.get_ref(index).id == id { return true; }
+        index += 1;
+    }
+    return false;
+}
+
+fn has_prior_result(instructions: &Vec<BytecodeInstruction>, current_index: Size, function_id: Size, value: Size) -> bool {
+    let mut index: Size = 0;
+    while index < current_index {
+        let instruction = instructions.get_ref(index as i64);
+        if instruction.function_id == function_id {
+            match instruction.result {
+                Some(result) => { if result == value { return true; } },
+                None => {}
+            }
+        }
+        index += 1;
+    }
+    return false;
+}
+
+fn verify_operand_arity(instruction: &BytecodeInstruction, index: Size, expected: Size, errors: &mut Vec<String>) -> () {
+    if instruction.operands.len() != expected {
+        errors.push(format!("bytecode instruction {} ({}) requires {} operands but has {}", index, instruction.op.to_string(), expected, instruction.operands.len()));
+    }
+    return;
+}
+
+fn verify_instruction(instructions: &Vec<BytecodeInstruction>, constants: &Vec<BytecodeConstant>, functions: &Vec<BytecodeFunction>, index: Size, errors: &mut Vec<String>) -> () {
+    let instruction = instructions.get_ref(index as i64);
+    if !has_function_id(functions, instruction.function_id) {
+        errors.push(format!("bytecode instruction {} references missing function {}", index, instruction.function_id));
+    }
+    match instruction.op {
+        BytecodeOp::Const => {
+            match instruction.constant {
+                Some(constant) => {
+                    if !has_constant_id(constants, constant) {
+                        errors.push(format!("bytecode const instruction {} references missing constant {}", index, constant));
+                    }
+                },
+                None => { errors.push(format!("bytecode const instruction {} has no constant reference", index)); }
+            }
+        },
+        _ => {
+            match instruction.constant {
+                Some(constant) => { errors.push(format!("bytecode instruction {} carries unexpected constant {}", index, constant)); },
+                None => {}
+            }
+        }
+    }
+    match instruction.op {
+        BytecodeOp::Bind => { verify_operand_arity(instruction, index, 1, errors); },
+        BytecodeOp::Load => { verify_operand_arity(instruction, index, 0, errors); },
+        BytecodeOp::Store => { verify_operand_arity(instruction, index, 1, errors); },
+        BytecodeOp::Unary => { verify_operand_arity(instruction, index, 1, errors); },
+        BytecodeOp::Binary => { verify_operand_arity(instruction, index, 2, errors); },
+        _ => {}
+    }
+    match instruction.op {
+        BytecodeOp::Jump => {
+            match instruction.target {
+                Some(target) => {
+                    if target >= instructions.len() { errors.push(format!("bytecode jump instruction {} targets {} outside the instruction table", index, target)); }
+                },
+                None => { errors.push(format!("bytecode jump instruction {} has no target", index)); }
+            }
+        },
+        BytecodeOp::BranchIf => {
+            match instruction.target {
+                Some(target) => {
+                    if target >= instructions.len() { errors.push(format!("bytecode branch instruction {} targets {} outside the instruction table", index, target)); }
+                },
+                None => { errors.push(format!("bytecode branch instruction {} has no false target", index)); }
+            }
+        },
+        BytecodeOp::Break => {
+            match instruction.target {
+                Some(target) => {
+                    if target >= instructions.len() { errors.push(format!("bytecode break instruction {} targets {} outside the instruction table", index, target)); }
+                },
+                None => { errors.push(format!("bytecode break instruction {} has no target", index)); }
+            }
+        },
+        BytecodeOp::Continue => {
+            match instruction.target {
+                Some(target) => {
+                    if target >= instructions.len() { errors.push(format!("bytecode continue instruction {} targets {} outside the instruction table", index, target)); }
+                },
+                None => { errors.push(format!("bytecode continue instruction {} has no target", index)); }
+            }
+        },
+        _ => {
+            match instruction.target {
+                Some(target) => { errors.push(format!("bytecode instruction {} carries unexpected target {}", index, target)); },
+                None => {}
+            }
+        }
+    }
+    match instruction.op {
+        BytecodeOp::BranchIf => {
+            match instruction.true_target {
+                Some(target) => {
+                    if target >= instructions.len() { errors.push(format!("bytecode branch instruction {} true target {} is outside the instruction table", index, target)); }
+                },
+                None => { errors.push(format!("bytecode branch instruction {} has no true target", index)); }
+            }
+        },
+        _ => {
+            match instruction.true_target {
+                Some(target) => { errors.push(format!("bytecode instruction {} carries unexpected true target {}", index, target)); },
+                None => {}
+            }
+        }
+    }
+    let mut operand_index: i64 = 0;
+    while operand_index < instruction.operands.len() as i64 {
+        let operand = instruction.operands.get(operand_index);
+        if !has_prior_result(instructions, index, instruction.function_id, operand) {
+            errors.push(format!("bytecode instruction {} uses value {} before it is produced", index, operand));
+        }
+        operand_index += 1;
+    }
+    return;
+}
+
+fn verify_functions(bytecode: &BytecodeModule, errors: &mut Vec<String>) -> () {
+    let mut index: i64 = 0;
+    while index < bytecode.functions.len() as i64 {
+        let function = bytecode.functions.get_ref(index);
+        match function.entry {
+            Some(entry) => {
+                if entry >= bytecode.instructions.len() {
+                    errors.push(format!("bytecode function {} has entry {} outside the instruction table", function.id, entry));
+                } else {
+                    let entry_instruction = bytecode.instructions.get_ref(entry as i64);
+                    match entry_instruction.op {
+                        BytecodeOp::EnterFunction => {
+                            if entry_instruction.function_id != function.id {
+                                errors.push(format!("bytecode function {} entry belongs to function {}", function.id, entry_instruction.function_id));
+                            }
+                        },
+                        _ => { errors.push(format!("bytecode function {} entry does not begin a function", function.id)); }
+                    }
+                }
+            },
+            None => { errors.push(format!("bytecode function {} has no entry", function.id)); }
+        }
+        index += 1;
+    }
+    return;
+}
+
+fn verify_bytecode(bytecode: &mut BytecodeModule) -> Vec<String> {
+    let mut errors = Vec::new::<String>();
+    let mut index: Size = 0;
+    while index < bytecode.instructions.len() {
+        verify_instruction(&bytecode.instructions, &bytecode.constants, &bytecode.functions, index, &mut errors);
+        index += 1;
+    }
+    verify_functions(bytecode, &mut errors);
+    if errors.len() > 0 { bytecode.valid = false; }
+    return errors;
+}
+
+fn bytecode_function_entry(bytecode: &BytecodeModule, function_id: Size) -> Option<Size> {
+    let mut index: i64 = 0;
+    while index < bytecode.functions.len() as i64 {
+        let function = bytecode.functions.get_ref(index);
+        if function.id == function_id { return function.entry; }
+        index += 1;
+    }
+    return None;
+}
+
+fn bytecode_function_id(bytecode: &BytecodeModule, name: str) -> Option<Size> {
+    let mut index: i64 = 0;
+    while index < bytecode.functions.len() as i64 {
+        let function = bytecode.functions.get_ref(index);
+        if std::text::string::equals_text(function.name.as_str(), name) { return Some(function.id); }
+        index += 1;
+    }
+    return None;
+}
+
+const ASCII_MINUS: u8 = 45;
+const ASCII_ZERO: u8 = 48;
+const ASCII_NINE: u8 = 57;
+const DECIMAL_BASE: i64 = 10;
+
+fn parse_decimal_integer(text: &String) -> Option<i64> {
+    if text.len() == 0 { return None; }
+    let mut index: Size = 0;
+    let mut negative = false;
+    if text.byte_at(index) == ASCII_MINUS {
+        negative = true;
+        index += 1;
+    }
+    if index >= text.len() { return None; }
+    let mut value: i64 = 0;
+    while index < text.len() {
+        let digit = text.byte_at(index);
+        if digit < ASCII_ZERO || digit > ASCII_NINE { return None; }
+        value = value * DECIMAL_BASE + (digit - ASCII_ZERO) as i64;
+        index += 1;
+    }
+    if negative { return Some(-value); }
+    return Some(value);
+}
+
+fn literal_from_constant(bytecode: &BytecodeModule, constant_id: Size, value_type: &SemanticType) -> Option<RuntimeValue> {
+    let mut index: i64 = 0;
+    while index < bytecode.constants.len() as i64 {
+        let constant = bytecode.constants.get_ref(index);
+        if constant.id == constant_id {
+            match value_type {
+                SemanticType::Integer => {
+                    match parse_decimal_integer(&constant.representation) {
+                        Some(value) => { return Some(RuntimeValue::Integer(value)); },
+                        None => { return Some(RuntimeValue::Literal(String::from(constant.representation.as_str()))); }
+                    }
+                },
+                SemanticType::Boolean => {
+                    if std::text::string::equals_text(constant.representation.as_str(), "true") { return Some(RuntimeValue::Boolean(true)); }
+                    if std::text::string::equals_text(constant.representation.as_str(), "false") { return Some(RuntimeValue::Boolean(false)); }
+                    return Some(RuntimeValue::Literal(String::from(constant.representation.as_str())));
+                },
+                SemanticType::Text => { return Some(RuntimeValue::Text(String::from(constant.representation.as_str()))); },
+                SemanticType::Unit => { return Some(RuntimeValue::Unit); },
+                _ => { return Some(RuntimeValue::Literal(String::from(constant.representation.as_str()))); }
+            }
+        }
+        index += 1;
+    }
+    return None;
+}
+
+fn runtime_value_type(value: &RuntimeValue) -> SemanticType {
+    match value {
+        RuntimeValue::Integer(_) => { return SemanticType::Integer; },
+        RuntimeValue::Boolean(_) => { return SemanticType::Boolean; },
+        RuntimeValue::Text(_) => { return SemanticType::Text; },
+        RuntimeValue::Unit => { return SemanticType::Unit; },
+        RuntimeValue::Literal(_) => { return SemanticType::Unknown; }
+    }
+}
+
+fn store_runtime_value(frame: &mut ExecutionFrame, value_id: Size, value: RuntimeValue) -> () {
+    let value_type = runtime_value_type(&value);
+    frame.values.push(new RuntimeSlot { value_id: value_id, value: value, value_type: value_type });
+    return;
+}
+
+fn bind_runtime_name(frame: &mut ExecutionFrame, name: str, value_id: Size) -> () {
+    frame.bindings.push(new RuntimeBinding { name: String::from(name), value_id: value_id });
+    return;
+}
+
+fn runtime_binding(frame: &ExecutionFrame, name: str) -> Option<Size> {
+    let mut index = frame.bindings.len() as i64 - 1;
+    while index >= 0 {
+        let binding = frame.bindings.get_ref(index);
+        if std::text::string::equals_text(binding.name.as_str(), name) { return Some(binding.value_id); }
+        index -= 1;
+    }
+    return None;
+}
+
+fn alias_runtime_value(frame: &mut ExecutionFrame, value_id: Size, source_id: Size) -> () {
+    frame.aliases.push(new RuntimeAlias { value_id: value_id, source_id: source_id });
+    return;
+}
+
+fn runtime_slot_index(frame: &ExecutionFrame, value_id: Size) -> Option<Size> {
+    let mut current = value_id;
+    let mut hops: Size = 0;
+    while hops <= frame.aliases.len() {
+        let mut value_index = frame.values.len() as i64 - 1;
+        while value_index >= 0 {
+            if frame.values.get_ref(value_index).value_id == current { return Some(value_index as Size); }
+            value_index -= 1;
+        }
+        let mut alias_index = frame.aliases.len() as i64 - 1;
+        let mut found = false;
+        while alias_index >= 0 {
+            let alias = frame.aliases.get_ref(alias_index);
+            if alias.value_id == current {
+                current = alias.source_id;
+                found = true;
+                break;
+            }
+            alias_index -= 1;
+        }
+        if !found { return None; }
+        hops += 1;
+    }
+    return None;
+}
+
+fn runtime_value(frame: &ExecutionFrame, value_id: Size) -> Option<String> {
+    match runtime_slot_index(frame, value_id) {
+        Some(index) => {
+            let slot = frame.values.get_ref(index as i64);
+            return Some(slot.value.render());
+        },
+        None => { return None; }
+    }
+}
+
+fn runtime_integer(frame: &ExecutionFrame, value_id: Size) -> Option<i64> {
+    match runtime_slot_index(frame, value_id) {
+        Some(index) => {
+            let slot = frame.values.get_ref(index as i64);
+            match &slot.value_type {
+                SemanticType::Integer => { let rendered = slot.value.render(); return parse_decimal_integer(&rendered); },
+                _ => { return None; }
+            }
+        }
+        None => { return None; }
+    }
+}
+
+fn runtime_boolean(frame: &ExecutionFrame, value_id: Size) -> Option<bool> {
+    match runtime_slot_index(frame, value_id) {
+        Some(index) => {
+            let slot = frame.values.get_ref(index as i64);
+            match &slot.value_type {
+                SemanticType::Boolean => {
+                    let rendered = slot.value.render();
+                    if std::text::string::equals_text(rendered.as_str(), "true") { return Some(true); }
+                    if std::text::string::equals_text(rendered.as_str(), "false") { return Some(false); }
+                    return None;
+                },
+                _ => { return None; }
+            }
+        },
+        None => { return None; }
+    }
+}
+
+fn copy_errors(source: &Vec<String>) -> Vec<String> {
+    let mut copied = Vec::new::<String>();
+    let mut index: i64 = 0;
+    while index < source.len() as i64 {
+        let error: &String = source.get_ref(index);
+        copied.push(String::from(error.as_str()));
+        index += 1;
+    }
+    return copied;
+}
+
+fn execution_error(errors: &mut Vec<String>, message: String) -> BytecodeExecution {
+    errors.push(message);
+    return new BytecodeExecution { value: None, valid: false, errors: copy_errors(errors) };
+}
+
+fn execute_function(bytecode: &BytecodeModule, function_id: Size) -> BytecodeExecution {
+    let entry = bytecode_function_entry(bytecode, function_id);
+    match entry {
+        None => {
+            let mut errors = Vec::new::<String>();
+            return execution_error(&mut errors, format!("bytecode has no executable entry for function {}", function_id));
+        },
+        Some(instruction_pointer) => {
+            let mut frame = new ExecutionFrame { function_id: function_id, instruction_pointer: instruction_pointer, values: Vec::new::<RuntimeSlot>(), bindings: Vec::new::<RuntimeBinding>(), aliases: Vec::new::<RuntimeAlias>() };
+            let mut errors = Vec::new::<String>();
+            while frame.instruction_pointer < bytecode.instructions.len() {
+                let instruction = bytecode.instructions.get_ref(frame.instruction_pointer as i64);
+                match instruction.op {
+                    BytecodeOp::EnterFunction => { frame.instruction_pointer += 1; },
+                    BytecodeOp::LeaveFunction => { return new BytecodeExecution { value: Some(String::from("unit")), valid: true, errors: errors }; },
+                    BytecodeOp::Const => {
+                        match instruction.constant {
+                            Some(constant_id) => {
+                                match instruction.result {
+                                    Some(value_id) => {
+                                        match literal_from_constant(bytecode, constant_id, &instruction.value_type) {
+                                            Some(value) => { store_runtime_value(&mut frame, value_id, value); frame.instruction_pointer += 1; },
+                                            None => { return execution_error(&mut errors, format!("bytecode const {} references unavailable constant {}", frame.instruction_pointer, constant_id)); }
+                                        }
+                                    },
+                                    None => { return execution_error(&mut errors, format!("bytecode const {} does not produce a value", frame.instruction_pointer)); }
+                                }
+                            },
+                            None => { return execution_error(&mut errors, format!("bytecode const {} has no constant reference", frame.instruction_pointer)); }
+                        }
+                    },
+                    BytecodeOp::Return => {
+                        if instruction.operands.len() == 0 { return new BytecodeExecution { value: Some(String::from("unit")), valid: true, errors: errors }; }
+                        let value_id = instruction.operands.get(0);
+                        match runtime_value(&frame, value_id) {
+                            Some(value) => { return new BytecodeExecution { value: Some(value), valid: true, errors: errors }; },
+                            None => { return execution_error(&mut errors, format!("bytecode return {} reads unavailable value {}", frame.instruction_pointer, value_id)); }
+                        }
+                    },
+                    BytecodeOp::Unary => {
+                        if instruction.operands.len() != 1 { return execution_error(&mut errors, format!("bytecode unary {} has invalid arity", frame.instruction_pointer)); }
+                        match instruction.result {
+                            Some(result_id) => {
+                                let operand_id = instruction.operands.get(0);
+                                if std::text::string::equals_text(instruction.detail.as_str(), "neg") {
+                                    match runtime_integer(&frame, operand_id) {
+                                        Some(value) => { store_runtime_value(&mut frame, result_id, RuntimeValue::Integer(-value)); frame.instruction_pointer += 1; },
+                                        None => { return execution_error(&mut errors, format!("bytecode unary {} requires an i64 operand", frame.instruction_pointer)); }
+                                    }
+                                } else if std::text::string::equals_text(instruction.detail.as_str(), "bitnot") {
+                                    return execution_error(&mut errors, format!("bytecode unary {} bitnot is not executable until integer bitwise operations are available", frame.instruction_pointer));
+                                } else if std::text::string::equals_text(instruction.detail.as_str(), "not") {
+                                    match runtime_boolean(&frame, operand_id) {
+                                        Some(value) => { store_runtime_value(&mut frame, result_id, RuntimeValue::Boolean(!value)); frame.instruction_pointer += 1; },
+                                        None => { return execution_error(&mut errors, format!("bytecode unary {} requires a bool operand", frame.instruction_pointer)); }
+                                    }
+                                } else { return execution_error(&mut errors, format!("bytecode unary {} has unknown operator {}", frame.instruction_pointer, instruction.detail.as_str())); }
+                            },
+                            None => { return execution_error(&mut errors, format!("bytecode unary {} does not produce a value", frame.instruction_pointer)); }
+                        }
+                    },
+                    BytecodeOp::Binary => {
+                        if instruction.operands.len() != 2 { return execution_error(&mut errors, format!("bytecode binary {} has invalid arity", frame.instruction_pointer)); }
+                        match instruction.result {
+                            Some(result_id) => {
+                                let left_id = instruction.operands.get(0);
+                                let right_id = instruction.operands.get(1);
+                                if std::text::string::equals_text(instruction.detail.as_str(), "and") || std::text::string::equals_text(instruction.detail.as_str(), "or") {
+                                    match runtime_boolean(&frame, left_id) {
+                                        Some(left) => {
+                                            match runtime_boolean(&frame, right_id) {
+                                                Some(right) => {
+                                                    if std::text::string::equals_text(instruction.detail.as_str(), "and") { store_runtime_value(&mut frame, result_id, RuntimeValue::Boolean(left && right)); }
+                                                    else { store_runtime_value(&mut frame, result_id, RuntimeValue::Boolean(left || right)); }
+                                                    frame.instruction_pointer += 1;
+                                                },
+                                                None => { return execution_error(&mut errors, format!("bytecode binary {} requires bool operands", frame.instruction_pointer)); }
+                                            }
+                                        },
+                                        None => { return execution_error(&mut errors, format!("bytecode binary {} requires bool operands", frame.instruction_pointer)); }
+                                    }
+                                } else {
+                                    match runtime_integer(&frame, left_id) {
+                                        Some(left) => {
+                                            match runtime_integer(&frame, right_id) {
+                                                Some(right) => {
+                                                    if std::text::string::equals_text(instruction.detail.as_str(), "add") { store_runtime_value(&mut frame, result_id, RuntimeValue::Integer(left + right)); }
+                                                    else if std::text::string::equals_text(instruction.detail.as_str(), "sub") { store_runtime_value(&mut frame, result_id, RuntimeValue::Integer(left - right)); }
+                                                    else if std::text::string::equals_text(instruction.detail.as_str(), "mul") { store_runtime_value(&mut frame, result_id, RuntimeValue::Integer(left * right)); }
+                                                    else if std::text::string::equals_text(instruction.detail.as_str(), "div") { if right == 0 { return execution_error(&mut errors, format!("bytecode binary {} divides by zero", frame.instruction_pointer)); } store_runtime_value(&mut frame, result_id, RuntimeValue::Integer(left / right)); }
+                                                    else if std::text::string::equals_text(instruction.detail.as_str(), "rem") { if right == 0 { return execution_error(&mut errors, format!("bytecode binary {} divides by zero", frame.instruction_pointer)); } store_runtime_value(&mut frame, result_id, RuntimeValue::Integer(left % right)); }
+                                                    else if std::text::string::equals_text(instruction.detail.as_str(), "eq") { store_runtime_value(&mut frame, result_id, RuntimeValue::Boolean(left == right)); }
+                                                    else if std::text::string::equals_text(instruction.detail.as_str(), "ne") { store_runtime_value(&mut frame, result_id, RuntimeValue::Boolean(left != right)); }
+                                                    else if std::text::string::equals_text(instruction.detail.as_str(), "lt") { store_runtime_value(&mut frame, result_id, RuntimeValue::Boolean(left < right)); }
+                                                    else if std::text::string::equals_text(instruction.detail.as_str(), "le") { store_runtime_value(&mut frame, result_id, RuntimeValue::Boolean(left <= right)); }
+                                                    else if std::text::string::equals_text(instruction.detail.as_str(), "gt") { store_runtime_value(&mut frame, result_id, RuntimeValue::Boolean(left > right)); }
+                                                    else if std::text::string::equals_text(instruction.detail.as_str(), "ge") { store_runtime_value(&mut frame, result_id, RuntimeValue::Boolean(left >= right)); }
+                                                    else { return execution_error(&mut errors, format!("bytecode binary {} has unknown operator {}", frame.instruction_pointer, instruction.detail.as_str())); }
+                                                    frame.instruction_pointer += 1;
+                                                },
+                                                None => { return execution_error(&mut errors, format!("bytecode binary {} requires i64 operands", frame.instruction_pointer)); }
+                                            }
+                                        },
+                                        None => { return execution_error(&mut errors, format!("bytecode binary {} requires i64 operands", frame.instruction_pointer)); }
+                                    }
+                                }
+                            },
+                            None => { return execution_error(&mut errors, format!("bytecode binary {} does not produce a value", frame.instruction_pointer)); }
+                        }
+                    },
+                    BytecodeOp::Bind => {
+                        if instruction.operands.len() != 1 { return execution_error(&mut errors, format!("bytecode bind {} has invalid arity", frame.instruction_pointer)); }
+                        let source_id = instruction.operands.get(0);
+                        match runtime_slot_index(&frame, source_id) {
+                            Some(_) => { bind_runtime_name(&mut frame, instruction.detail.as_str(), source_id); frame.instruction_pointer += 1; },
+                            None => { return execution_error(&mut errors, format!("bytecode bind {} reads unavailable value {}", frame.instruction_pointer, source_id)); }
+                        }
+                    },
+                    BytecodeOp::Load => {
+                        if instruction.operands.len() != 0 { return execution_error(&mut errors, format!("bytecode load {} has invalid arity", frame.instruction_pointer)); }
+                        match instruction.result {
+                            Some(result_id) => {
+                                match runtime_binding(&frame, instruction.detail.as_str()) {
+                                    Some(source_id) => {
+                                        match runtime_slot_index(&frame, source_id) {
+                                            Some(_) => { alias_runtime_value(&mut frame, result_id, source_id); frame.instruction_pointer += 1; },
+                                            None => { return execution_error(&mut errors, format!("bytecode load {} resolves {} to unavailable value {}", frame.instruction_pointer, instruction.detail.as_str(), source_id)); }
+                                        }
+                                    },
+                                    None => { return execution_error(&mut errors, format!("bytecode load {} reads unbound local {}", frame.instruction_pointer, instruction.detail.as_str())); }
+                                }
+                            },
+                            None => { return execution_error(&mut errors, format!("bytecode load {} does not produce a value", frame.instruction_pointer)); }
+                        }
+                    },
+                    BytecodeOp::Store => {
+                        if instruction.operands.len() != 1 { return execution_error(&mut errors, format!("bytecode store {} has invalid arity", frame.instruction_pointer)); }
+                        let source_id = instruction.operands.get(0);
+                        match runtime_slot_index(&frame, source_id) {
+                            Some(_) => { bind_runtime_name(&mut frame, instruction.detail.as_str(), source_id); frame.instruction_pointer += 1; },
+                            None => { return execution_error(&mut errors, format!("bytecode store {} reads unavailable value {}", frame.instruction_pointer, source_id)); }
+                        }
+                    },
+                    _ => { return execution_error(&mut errors, format!("bytecode instruction {} ({}) is not executable yet", frame.instruction_pointer, instruction.op.to_string())); }
+                }
+            }
+            return execution_error(&mut errors, format!("bytecode function {} reached the end without return", function_id));
+        }
+    }
+}
+
+fn lower_to_bytecode(module: &CodegenResult) -> BytecodeModule {
+    let mut instructions = Vec::new::<BytecodeInstruction>();
+    let constants = collect_constants(module);
+    let mut index: i64 = 0;
+    while index < module.instructions.len() as i64 {
+        let instruction = module.instructions.get_ref(index);
+        instructions.push(new BytecodeInstruction {
+            op: bytecode_op(&instruction.kind),
+            function_id: instruction.function_id,
+            block_id: instruction.block_id,
+            operands: copy_operands(&instruction.expression_ids),
+            result: instruction.result,
+            value_type: instruction.result_type.duplicate(),
+            constant: instruction_constant(&instruction.kind, &constants, instruction.detail.as_str()),
+            target: instruction_target(module, index as Size),
+            true_target: instruction_true_target(&instruction.kind, index as Size, module.instructions.len()),
+            detail: String::from(instruction.detail.as_str())
+        });
+        index += 1;
+    }
+    let functions = collect_functions(module, &instructions);
+    return new BytecodeModule { instructions: instructions, constants: constants, functions: functions, valid: module.valid };
+}
+
+pub fn compile(lowered: &LoweringResult) -> BackendModule {
+    let mut result = emit(lowered);
+    validate_module(&mut result);
+    let mut bytecode = lower_to_bytecode(&result);
+    let bytecode_errors = verify_bytecode(&mut bytecode);
+    let mut error_index: i64 = 0;
+    while error_index < bytecode_errors.len() as i64 {
+        let error: &String = bytecode_errors.get_ref(error_index);
+        result.errors.push(CodegenDiagnostic::unknown(String::from(error.as_str())));
+        error_index += 1;
+    }
+    if result.errors.len() > 0 { result.valid = false; }
+    return new BackendModule { result: result, bytecode: bytecode };
+}

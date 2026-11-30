@@ -276,7 +276,9 @@ fn suggestions(detail: &str) -> Vec<String> {
             tips.push("this STD bootstrap currently supports signed integral container elements; arbitrary owned objects need dedicated compiler/runtime support".into());
         }
     } else if detail.contains("expected") && detail.contains("found") {
-        if detail.contains("std::old::sync::acquire") || detail.contains("std::old::sync::acquire_pair") {
+        if detail.contains("std::old::sync::acquire")
+            || detail.contains("std::old::sync::acquire_pair")
+        {
             tips.push("`sync(mutex)` already borrows its named mutex for the guard; supplying a local whose type is `&MutexI64` results in a nested reference (`&&MutexI64`)".into());
             tips.push("in this compiler version, use `sync` on a named owning mutex local; borrowed mutex parameters in `sync` are not supported yet. Do not remove borrowing checks or insert an unsafe cast".into());
         } else if detail.contains("found &")

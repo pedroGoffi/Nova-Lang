@@ -1,0 +1,22 @@
+pub struct Pair<A,B> {
+    pub first: A,
+    pub second: B,
+}
+
+impl<A,B> Pair<A,B> {
+    static fn new(first: A, second: B) -> Self {
+        return new Pair<A,B> { first: first, second: second };
+    }
+}
+
+pub struct Triple<A,B,C> {
+    pub first: A,
+    pub second: B,
+    pub third: C,
+}
+
+impl<A,B,C> Triple<A,B,C> {
+    static fn new(first: A, second: B, third: C) -> Self {
+        return new Triple<A,B,C> { first: first, second: second, third: third };
+    }
+}

@@ -27,7 +27,11 @@ pub fn adapter(program: &mir::Program, factory: &mir::Function) -> Result<String
     let frame_name = format!(
         "%nova_frame_{}",
         name.chars()
-            .map(|character| if character.is_ascii_alphanumeric() { character } else { '_' })
+            .map(|character| if character.is_ascii_alphanumeric() {
+                character
+            } else {
+                '_'
+            })
             .collect::<String>()
     );
     let actual = program
@@ -98,7 +102,9 @@ pub fn adapter(program: &mir::Program, factory: &mir::Function) -> Result<String
         .map(|i| format!("{} %param{i}", parameter_types[i]))
         .collect::<Vec<_>>()
         .join(", ");
-    s.push_str(&format!("  %result = call {result_type} @{body}({params})\n"));
+    s.push_str(&format!(
+        "  %result = call {result_type} @{body}({params})\n"
+    ));
     match result_type.as_str() {
         "void" => s.push_str("  ret i64 0\n"),
         "i64" => s.push_str("  ret i64 %result\n"),

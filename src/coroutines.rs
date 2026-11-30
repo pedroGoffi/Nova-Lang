@@ -18,12 +18,16 @@ fn u64_ty() -> TypeRef {
 
 fn expression(value: &mut Expr, mode: &FunctionMode) -> Result<(), String> {
     match value {
-        Expr::If { condition, then_body, else_body } => {
-            expression(condition,mode)?;
-            statements(then_body,mode)?;
-            statements(else_body,mode)?;
+        Expr::If {
+            condition,
+            then_body,
+            else_body,
+        } => {
+            expression(condition, mode)?;
+            statements(then_body, mode)?;
+            statements(else_body, mode)?;
         }
-        Expr::Block(body) => statements(body,mode)?,
+        Expr::Block(body) => statements(body, mode)?,
         Expr::Yield(inner) => {
             if !matches!(mode, FunctionMode::Generator | FunctionMode::Coroutine) {
                 return Err("'yield' is only legal inside 'gen fn' or 'coro fn'".into());
@@ -93,7 +97,8 @@ fn statements(body: &mut [Stmt], mode: &FunctionMode) -> Result<(), String> {
             | Stmt::FieldSet { value: init, .. }
             | Stmt::DerefSet { value: init, .. }
             | Stmt::CompoundSet { value: init, .. }
-            | Stmt::Expr(init) | Stmt::Tail(init)
+            | Stmt::Expr(init)
+            | Stmt::Tail(init)
             | Stmt::Return(Some(init)) => expression(init, mode)?,
             Stmt::If {
                 condition,
@@ -191,8 +196,7 @@ fn expand(items: Vec<Item>) -> Result<Vec<Item>, String> {
                     !matches!(&p.ty, TypeRef::Named(n) if matches!(n.as_str(),
                         "bool" | "char" | "i8" | "i16" | "i32" | "i64" |
                         "u8" | "u16" | "u32" | "u64" | "f32" | "f64"))
-                })
-                {
+                }) {
                     return Err(format!(
                         "{}: coroutine parameters must be scalar values in Nova 0.8 bootstrap",
                         function.name
@@ -269,12 +273,24 @@ fn expand(items: Vec<Item>) -> Result<Vec<Item>, String> {
 
 fn coroutine_result_supported(ty: &TypeRef) -> bool {
     match ty {
-        TypeRef::Named(name) => matches!(name.as_str(),
-            "()" | "bool" | "char" |
-            "i8" | "i16" | "i32" | "i64" |
-            "u8" | "u16" | "u32" | "u64" |
-            "isize" | "usize" | "f32" | "f64" |
-            "str"),
+        TypeRef::Named(name) => matches!(
+            name.as_str(),
+            "()" | "bool"
+                | "char"
+                | "i8"
+                | "i16"
+                | "i32"
+                | "i64"
+                | "u8"
+                | "u16"
+                | "u32"
+                | "u64"
+                | "isize"
+                | "usize"
+                | "f32"
+                | "f64"
+                | "str"
+        ),
         TypeRef::Pointer { .. } | TypeRef::Reference { .. } => true,
         _ => false,
     }
@@ -308,7 +324,9 @@ fn runtime_intrinsic(
             &[("handle", "u64"), ("input", "i64")],
             "i64",
         )),
-        "std::abi::native::coro::native_drop" => Some(("coro", "native_drop", &[("handle", "u64")], "()")),
+        "std::abi::native::coro::native_drop" => {
+            Some(("coro", "native_drop", &[("handle", "u64")], "()"))
+        }
         "std::abi::native::generator::native_next" => {
             Some(("generator", "native_next", &[("handle", "u64")], "i64"))
         }
@@ -321,18 +339,24 @@ fn runtime_intrinsic(
         "std::abi::native::task::native_block_on" => {
             Some(("task", "native_block_on", &[("handle", "u64")], "i64"))
         }
-        "std::abi::native::task::native_spawn" => Some(("task", "native_spawn", &[("handle", "u64")], "()")),
+        "std::abi::native::task::native_spawn" => {
+            Some(("task", "native_spawn", &[("handle", "u64")], "()"))
+        }
         _ => None,
     }
 }
 fn calls_in_expr(e: &Expr, out: &mut std::collections::BTreeSet<String>) {
     match e {
-        Expr::If { condition, then_body, else_body } => {
-            calls_in_expr(condition,out);
-            calls_in_statements(then_body,out);
-            calls_in_statements(else_body,out);
+        Expr::If {
+            condition,
+            then_body,
+            else_body,
+        } => {
+            calls_in_expr(condition, out);
+            calls_in_statements(then_body, out);
+            calls_in_statements(else_body, out);
         }
-        Expr::Block(body) => calls_in_statements(body,out),
+        Expr::Block(body) => calls_in_statements(body, out),
         Expr::Call(name, args) | Expr::MacroCall(name, args) | Expr::GenericCall(name, _, args) => {
             if runtime_intrinsic(name).is_some() {
                 out.insert(name.clone());
@@ -372,6 +396,11 @@ fn calls_in_expr(e: &Expr, out: &mut std::collections::BTreeSet<String>) {
             calls_in_expr(left, out);
             calls_in_expr(right, out);
         }
+        Expr::Slice { value, start, end } => {
+            calls_in_expr(value, out);
+            calls_in_expr(start, out);
+            calls_in_expr(end, out);
+        }
         Expr::Unary(_, inner)
         | Expr::Spread(inner)
         | Expr::Cast(inner, _)
@@ -410,7 +439,8 @@ fn calls_in_statements(statements: &[Stmt], out: &mut std::collections::BTreeSet
                     calls_in_expr(e, out);
                 }
             }
-            Stmt::Expr(e) | Stmt::Tail(e)
+            Stmt::Expr(e)
+            | Stmt::Tail(e)
             | Stmt::Defer(e)
             | Stmt::Set { value: e, .. }
             | Stmt::DerefSet { value: e, .. }
@@ -572,17 +602,37 @@ mod tests {
                 "coro",
                 "native_yield_value",
             ),
-            ("std::abi::native::coro::native_resume", "coro", "native_resume"),
+            (
+                "std::abi::native::coro::native_resume",
+                "coro",
+                "native_resume",
+            ),
             ("std::abi::native::coro::native_drop", "coro", "native_drop"),
-            ("std::abi::native::generator::native_next", "generator", "native_next"),
-            ("std::abi::native::generator::native_done", "generator", "native_done"),
+            (
+                "std::abi::native::generator::native_next",
+                "generator",
+                "native_next",
+            ),
+            (
+                "std::abi::native::generator::native_done",
+                "generator",
+                "native_done",
+            ),
             (
                 "std::abi::native::task::native_await_value",
                 "task",
                 "native_await_value",
             ),
-            ("std::abi::native::task::native_block_on", "task", "native_block_on"),
-            ("std::abi::native::task::native_spawn", "task", "native_spawn"),
+            (
+                "std::abi::native::task::native_block_on",
+                "task",
+                "native_block_on",
+            ),
+            (
+                "std::abi::native::task::native_spawn",
+                "task",
+                "native_spawn",
+            ),
         ];
         for (qualified, module, symbol) in expected {
             let (actual_module, actual_symbol, _, _) = runtime_intrinsic(qualified)
@@ -629,9 +679,18 @@ mod tests {
         let hir = crate::hir::lower(&lowered).expect("builtin coroutine ABI is typed");
         let mir = crate::mir::lower(&hir).expect("builtin coroutine ABI lowers to MIR");
         let llvm = crate::codegen::generate(&mir);
-        assert!(llvm.contains("@__nova_std__old__coro____yield_value"), "{llvm}");
-        assert!(llvm.contains("@__nova_std__old__generator____next"), "{llvm}");
-        assert!(llvm.contains("@__nova_std__old__generator____done"), "{llvm}");
+        assert!(
+            llvm.contains("@__nova_std__old__coro____yield_value"),
+            "{llvm}"
+        );
+        assert!(
+            llvm.contains("@__nova_std__old__generator____next"),
+            "{llvm}"
+        );
+        assert!(
+            llvm.contains("@__nova_std__old__generator____done"),
+            "{llvm}"
+        );
         assert!(llvm.contains("@__nova_std__old__coro____drop"), "{llvm}");
 
         let explicit = parse(

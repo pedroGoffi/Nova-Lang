@@ -1,0 +1,29 @@
+use std::core::panic;
+
+// Runtime checked interior mutability. A RefCell deliberately rejects nested
+// mutable borrows and mutation while immutable borrows are active.
+pub class RefCell<T> { value: T, readers: i64, writer: bool }
+impl<T> RefCell<T> {
+    static fn new(value: T) -> Self {
+        return new RefCell<T> { value: value, readers: 0, writer: false };
+    }
+    fn borrow(self: &mut RefCell<T>) -> &T {
+        if self.writer { panic::fail("RefCell already mutably borrowed"); }
+        self.readers += 1;
+        return &self.value;
+    }
+    fn release(self: &mut RefCell<T>) -> () {
+        if self.readers <= 0 { panic::fail("RefCell immutable borrow underflow"); }
+        self.readers -= 1; return;
+    }
+    fn borrow_mut(self: &mut RefCell<T>) -> &mut T {
+        if self.writer || self.readers != 0 { panic::fail("RefCell already borrowed"); }
+        self.writer = true;
+        return &mut self.value;
+    }
+    fn release_mut(self: &mut RefCell<T>) -> () {
+        if !self.writer { panic::fail("RefCell has no mutable borrow"); }
+        self.writer = false; return;
+    }
+    fn into_inner(self: RefCell<T>) -> T { return self.value; }
+}

@@ -1,0 +1,591 @@
+use std::core;
+use std::core::types::Size;
+use std::core::option::Option;
+use std::collections::vec::Vec;
+use std::text::string::String;
+use frontend::ast::{Program, Item, Function, ExternFunction, Struct, Enum, Variant, Field, Param, Stmt, Expr, TypeRef, FunctionMode, Attribute, Pattern, MatchArm, BinaryOp, UnaryOp, AstArena, Span, Diagnostic, DiagnosticSeverity, Trait, TraitMethod, TypeAlias, Impl};
+use frontend::lexer::scan;
+use frontend::token::Token;
+
+// Recursive-descent source parser. It follows the same phase boundary as the
+// Rust compiler parser: lexing is complete before syntax analysis starts, and
+// parser diagnostics are retained instead of being printed by the lexer.
+pub class Parser {
+    tokens: Vec<Token>,
+    position: Size,
+    errors: Vec<String>,
+    diagnostics: Vec<Diagnostic>,
+    arena: AstArena
+}
+
+pub class ParseResult {
+    pub program: Program,
+    pub errors: Vec<String>,
+    pub expressions: Vec<Expr>,
+    pub diagnostics: Vec<Diagnostic>,
+    pub item_spans: Vec<Span>,
+    pub types: Vec<TypeRef>
+}
+
+impl Parser {
+    pub static fn new(tokens: Vec<Token>) -> Parser {
+        return new Parser { tokens: tokens, position: 0 as Size, errors: Vec::new::<String>(), diagnostics: Vec::new::<Diagnostic>(), arena: AstArena::new() };
+    }
+
+    fn current_span(self: &Self) -> Span {
+        if self.tokens.len() == 0 { return Span::unknown(); }
+        let index = if self.position >= self.tokens.len() { self.tokens.len() - 1 } else { self.position };
+        let token: &Token = self.tokens.get_ref(index as i64);
+        return new Span { start_offset: token.offset, end_offset: token.offset + token.lexeme.len(), start_line: token.line, start_column: token.column, end_line: token.line, end_column: token.column + token.lexeme.len() };
+    }
+
+    fn report(self: &mut Self, message: str) -> () {
+        let owned = String::from(message);
+        self.errors.push(String::from(message));
+        self.diagnostics.push(new Diagnostic { severity: DiagnosticSeverity::Error, message: owned, span: self.current_span() });
+        return;
+    }
+
+    fn eof(self: &Self) -> bool {
+        if self.position >= self.tokens.len() { return true; }
+        let token: &Token = self.tokens.get_ref(self.position as i64);
+        let kind_value = String::from(token.kind.as_str());
+        return std::text::string::equals_text(kind_value.as_str(), "EOF");
+    }
+
+    fn at_kind(self: &Self, kind: str) -> bool {
+        let token: &Token = self.tokens.get_ref(self.position as i64);
+        let kind_value = String::from(token.kind.as_str());
+        return std::text::string::equals_text(kind_value.as_str(), kind);
+    }
+    fn at(self: &Self, text: str) -> bool {
+        let token: &Token = self.tokens.get_ref(self.position as i64);
+        let lexeme_value = String::from(token.lexeme.as_str());
+        return std::text::string::equals_text(lexeme_value.as_str(), text);
+    }
+
+    fn at_next(self: &Self, distance: Size, text: str) -> bool {
+        let index = self.position + distance;
+        if index >= self.tokens.len() { return false; }
+        let token: &Token = self.tokens.get_ref(index as i64);
+        let lexeme_value = String::from(token.lexeme.as_str());
+        return std::text::string::equals_text(lexeme_value.as_str(), text);
+    }
+
+    fn advance(self: &mut Self) -> Token {
+        let token = self.tokens.get(self.position as i64);
+        self.position += 1;
+        return token;
+    }
+
+    fn accept(self: &mut Self, text: str) -> bool {
+        if !self.at(text) { return false; }
+        self.position += 1;
+        return true;
+    }
+
+    fn expect(self: &mut Self, text: str) -> bool {
+        if self.accept(text) { return true; }
+        self.report("expected token");
+        return false;
+    }
+
+    fn name(self: &mut Self) -> String {
+        if self.at_kind("IDENT") {
+            let token = self.advance();
+            return token.lexeme;
+        }
+        self.report("expected identifier");
+        return String::from("<error>");
+    }
+
+    fn take_lexeme(self: &mut Self) -> String {
+        let token = self.advance();
+        return token.lexeme;
+    }
+
+    fn parse_type(self: &mut Self) -> TypeRef {
+        if self.accept("&") {
+            let mutable = self.accept("mut");
+            let inner = self.parse_type();
+            let inner_id = self.arena.add_type(inner);
+            self.arena.set_type_span(inner_id, self.current_span());
+            return TypeRef::Reference(mutable, inner_id);
+        }
+        if self.accept("*") {
+            let mutable = self.accept("mut");
+            let inner = self.parse_type();
+            let inner_id = self.arena.add_type(inner);
+            self.arena.set_type_span(inner_id, self.current_span());
+            return TypeRef::Pointer(mutable, inner_id);
+        }
+        if self.accept("[") {
+            let inner = self.parse_type();
+            if self.accept(";") { self.take_lexeme(); }
+            self.expect("]");
+            let inner_id = self.arena.add_type(inner);
+            self.arena.set_type_span(inner_id, self.current_span());
+            return TypeRef::Slice(inner_id);
+        }
+        let name = self.name();
+        if self.accept("<") {
+            let mut arguments = Vec::new::<Size>();
+            while !self.eof() && !self.at(">") {
+                let argument = self.parse_type();
+                let argument_id = self.arena.add_type(argument);
+                self.arena.set_type_span(argument_id, self.current_span());
+                arguments.push(argument_id);
+                if !self.accept(",") { break; }
+            }
+            self.expect(">");
+            return TypeRef::Applied(name, arguments);
+        }
+        return TypeRef::Named(name);
+    }
+
+    fn parse_param(self: &mut Self) -> Param {
+        let name = self.name();
+        self.expect(":");
+        let ty = self.parse_type();
+        return new Param { name: name, ty: ty, default: None, attributes: Vec::new::<Attribute>() };
+    }
+
+    fn parse_block(self: &mut Self) -> Vec<Stmt> {
+        let mut body = Vec::new::<Stmt>();
+        self.expect("{");
+        while !self.eof() && !self.at("}") {
+            body.push(self.parse_statement());
+        }
+        self.expect("}");
+        return body;
+    }
+
+    fn parse_statement(self: &mut Self) -> Stmt {
+        if self.accept("let") {
+            let mutable = self.accept("mut");
+            let name = self.name();
+            let ty = if self.accept(":") { Some(self.parse_type()) } else { None };
+            self.expect("=");
+            let value = self.parse_expression();
+            self.expect(";");
+            return Stmt::Let(name, mutable, ty, value, None);
+        }
+        if self.accept("return") {
+            if self.accept(";") { return Stmt::Return(None); }
+            let value = self.parse_expression();
+            self.expect(";");
+            return Stmt::Return(Some(value));
+        }
+        if self.accept("break") { self.expect(";"); return Stmt::Break; }
+        if self.accept("continue") { self.expect(";"); return Stmt::Continue; }
+        if self.accept("if") {
+            let condition = self.parse_expression();
+            let then_body = self.parse_block();
+            let else_body = if self.accept("else") { Some(self.parse_block()) } else { None };
+            return Stmt::If(condition, then_body, else_body);
+        }
+        if self.accept("while") {
+            let condition = self.parse_expression();
+            return Stmt::While(condition, self.parse_block());
+        }
+        if self.accept("for") {
+            let name = self.name();
+            self.expect("in");
+            let start = self.parse_expression();
+            if self.accept("..") {
+                let end = self.parse_expression();
+                return Stmt::For(name, start, end, self.parse_block());
+            }
+            return Stmt::ForEach(name, start, self.parse_block());
+        }
+        if self.accept("loop") { return Stmt::Loop(self.parse_block()); }
+        if self.accept("defer") {
+            let cleanup = self.parse_expression();
+            self.expect(";");
+            return Stmt::Defer(cleanup);
+        }
+        if self.accept("unsafe") { return Stmt::Unsafe(self.parse_block()); }
+        if self.accept("match") { return self.parse_match_statement(); }
+        if self.at_kind("IDENT") && self.at_next(1, "=") {
+            let name = self.name();
+            self.expect("=");
+            let value = self.parse_expression();
+            self.expect(";");
+            return Stmt::Set(name, value);
+        }
+        let expression = self.parse_expression();
+        self.expect(";");
+        return Stmt::Expr(expression);
+    }
+
+    fn parse_match_statement(self: &mut Self) -> Stmt {
+        let value = self.parse_expression();
+        let mut arms = Vec::new::<MatchArm>();
+        self.expect("{");
+        while !self.eof() && !self.at("}") {
+            let pattern_name = self.name();
+            let pattern = if std::text::string::equals_text(pattern_name.as_str(), "_") {
+                Pattern::Wildcard
+            } else {
+                Pattern::Variant(pattern_name, Vec::new::<String>())
+            };
+            self.expect("=>");
+            let body = self.parse_block();
+            arms.push(new MatchArm { pattern: pattern, body: body });
+            self.accept(",");
+        }
+        self.expect("}");
+        return Stmt::Match(value, arms);
+    }
+
+    fn store_expression(self: &mut Self, value: Expr) -> Size {
+        let id = self.arena.add_expression(value);
+        self.arena.set_expression_span(id, self.current_span());
+        return id;
+    }
+
+    fn binary_operator(self: &Self) -> Option<BinaryOp> {
+        if self.at("||") { return Some(BinaryOp::Or); }
+        if self.at("&&") { return Some(BinaryOp::And); }
+        if self.at("|") { return Some(BinaryOp::BitOr); }
+        if self.at("^") { return Some(BinaryOp::BitXor); }
+        if self.at("&") { return Some(BinaryOp::BitAnd); }
+        if self.at("==") { return Some(BinaryOp::Eq); }
+        if self.at("!=") { return Some(BinaryOp::Ne); }
+        if self.at("<") { return Some(BinaryOp::Lt); }
+        if self.at("<=") { return Some(BinaryOp::Le); }
+        if self.at(">") { return Some(BinaryOp::Gt); }
+        if self.at(">=") { return Some(BinaryOp::Ge); }
+        if self.at("<<") { return Some(BinaryOp::Shl); }
+        if self.at(">>") { return Some(BinaryOp::Shr); }
+        if self.at("+") { return Some(BinaryOp::Add); }
+        if self.at("-") { return Some(BinaryOp::Sub); }
+        if self.at("*") { return Some(BinaryOp::Mul); }
+        if self.at("/") { return Some(BinaryOp::Div); }
+        if self.at("%") { return Some(BinaryOp::Rem); }
+        return None;
+    }
+
+    static fn precedence(op: BinaryOp) -> i64 {
+        match op {
+            BinaryOp::Or => { return 1; },
+            BinaryOp::And => { return 2; },
+            BinaryOp::BitOr => { return 3; },
+            BinaryOp::BitXor => { return 4; },
+            BinaryOp::BitAnd => { return 5; },
+            BinaryOp::Eq => { return 6; },
+            BinaryOp::Ne => { return 6; },
+            BinaryOp::Lt => { return 7; },
+            BinaryOp::Le => { return 7; },
+            BinaryOp::Gt => { return 7; },
+            BinaryOp::Ge => { return 7; },
+            BinaryOp::Shl => { return 8; },
+            BinaryOp::Shr => { return 8; },
+            BinaryOp::Add => { return 9; },
+            BinaryOp::Sub => { return 9; },
+            BinaryOp::Mul => { return 10; },
+            BinaryOp::Div => { return 10; },
+            BinaryOp::Rem => { return 10; }
+        }
+    }
+
+    fn parse_expression(self: &mut Self) -> Expr {
+        return self.parse_binary(0);
+    }
+
+    fn parse_binary(self: &mut Self, minimum: i64) -> Expr {
+        let mut left = self.parse_unary();
+        while true {
+            let maybe_op = self.binary_operator();
+            if maybe_op.is_none() { break; }
+            let op = maybe_op.unwrap();
+            let priority = Parser::precedence(op);
+            if priority < minimum { break; }
+            self.advance();
+            let right = self.parse_binary(priority + 1);
+            let left_id = self.store_expression(left);
+            let right_id = self.store_expression(right);
+            left = Expr::Binary(left_id, op, right_id);
+        }
+        return left;
+    }
+
+    fn parse_unary(self: &mut Self) -> Expr {
+        if self.accept("-") {
+            let child = self.store_expression(self.parse_unary());
+            return Expr::Unary(UnaryOp::Neg, child);
+        }
+        if self.accept("!") {
+            let child = self.store_expression(self.parse_unary());
+            return Expr::Unary(UnaryOp::Not, child);
+        }
+        return self.parse_cast();
+    }
+
+    fn parse_cast(self: &mut Self) -> Expr {
+        let mut value = self.parse_primary();
+        while self.accept("as") {
+            let target = self.parse_type();
+            let child = self.store_expression(value);
+            value = Expr::Cast(child, target);
+        }
+        return value;
+    }
+
+    fn parse_postfix(self: &mut Self, value: Expr) -> Expr {
+        let mut current = value;
+        while self.accept(".") {
+            let field = self.name();
+            let receiver = self.store_expression(current);
+            if self.accept("(") {
+                let mut args = Vec::new::<Expr>();
+                if !self.at(")") {
+                    while true {
+                        args.push(self.parse_expression());
+                        if !self.accept(",") { break; }
+                    }
+                }
+                self.expect(")");
+                current = Expr::MethodCall(receiver, field, args, Vec::new::<TypeRef>());
+            } else {
+                current = Expr::Field(receiver, field);
+            }
+        }
+        while self.accept("[") {
+            let index = self.store_expression(self.parse_expression());
+            self.expect("]");
+            let base = self.store_expression(current);
+            current = Expr::Index(base, index);
+        }
+        return current;
+    }
+
+    fn parse_primary(self: &mut Self) -> Expr {
+        if self.at_kind("INT") { return Expr::Int(self.take_lexeme()); }
+        if self.at_kind("FLOAT") { return Expr::Float(self.take_lexeme()); }
+        if self.at_kind("BOOL") { return Expr::Bool(std::text::string::equals_text(self.take_lexeme().as_str(), "true")); }
+        if self.at_kind("STRING") { return Expr::Str(self.take_lexeme()); }
+        if self.accept("if") {
+            let condition = self.store_expression(self.parse_expression());
+            let then_body = self.parse_block();
+            let else_body = if self.accept("else") { self.parse_block() } else { Vec::new::<Stmt>() };
+            return Expr::If(condition, then_body, else_body);
+        }
+        if self.accept("[") {
+            let mut values = Vec::new::<Expr>();
+            if !self.at("]") {
+                while true {
+                    values.push(self.parse_expression());
+                    if !self.accept(",") { break; }
+                }
+            }
+            self.expect("]");
+            return self.parse_postfix(Expr::Array(values));
+        }
+        if self.accept("(") {
+            let value = self.parse_expression();
+            self.expect(")");
+            return value;
+        }
+        let name = self.name();
+        if self.accept("(") {
+            let mut args = Vec::new::<Expr>();
+            if !self.at(")") {
+                while true {
+                    args.push(self.parse_expression());
+                    if !self.accept(",") { break; }
+                }
+            }
+            self.expect(")");
+            return self.parse_postfix(Expr::Call(name, args));
+        }
+        return self.parse_postfix(Expr::Var(name));
+    }
+
+    fn parse_function(self: &mut Self, name: String) -> Function {
+        self.expect("(");
+        let mut params = Vec::new::<Param>();
+        if !self.at(")") {
+            while true {
+                params.push(self.parse_param());
+                if !self.accept(",") { break; }
+            }
+        }
+        self.expect(")");
+        let result = if self.accept("->") { self.parse_type() } else { TypeRef::Named(String::from("unit")) };
+        let body = self.parse_block();
+        return new Function { mode: FunctionMode::Normal, name: name, generics: Vec::new::<String>(), concept_bounds: Vec::new::<frontend::ast::ConceptBound>(), params: params, variadic: false, result: result, body: body, is_virtual: false, is_override: false, attributes: Vec::new::<Attribute>() };
+    }
+
+    fn parse_extern_function(self: &mut Self, name: String) -> ExternFunction {
+        self.expect("(");
+        let mut params = Vec::new::<Param>();
+        if !self.at(")") {
+            while true {
+                params.push(self.parse_param());
+                if !self.accept(",") { break; }
+            }
+        }
+        self.expect(")");
+        let result = if self.accept("->") { self.parse_type() } else { TypeRef::Named(String::from("unit")) };
+        self.expect(";");
+        return new ExternFunction { name: name, params: params, result: result, c_variadic: false, attributes: Vec::new::<Attribute>() };
+    }
+
+    fn parse_type_alias(self: &mut Self, name: String) -> TypeAlias {
+        self.expect("=");
+        let target = self.parse_type();
+        self.expect(";");
+        return new TypeAlias { name: name, target: target };
+    }
+
+    fn parse_trait(self: &mut Self, name: String) -> Trait {
+        let mut parents = Vec::new::<String>();
+        if self.accept(":") {
+            while true {
+                parents.push(self.name());
+                if !self.accept("+") { break; }
+            }
+        }
+        let mut methods = Vec::new::<TraitMethod>();
+        self.expect("{");
+        while !self.eof() && !self.at("}") {
+            self.accept("pub");
+            if self.accept("fn") {
+                let method_name = self.name();
+                self.expect("(");
+                let mut params = Vec::new::<Param>();
+                if !self.at(")") {
+                    while true {
+                        params.push(self.parse_param());
+                        if !self.accept(",") { break; }
+                    }
+                }
+                self.expect(")");
+                let result = if self.accept("->") { self.parse_type() } else { TypeRef::Named(String::from("unit")) };
+                self.accept(";");
+                methods.push(new TraitMethod { name: method_name, params: params, result: result, default_body: None });
+            } else {
+                self.report("expected trait method");
+                if !self.eof() { self.advance(); }
+            }
+        }
+        self.expect("}");
+        return new Trait { attributes: Vec::new::<Attribute>(), name: name, restriction: None, parents: parents, associated_types: Vec::new::<String>(), methods: methods };
+    }
+
+    fn parse_impl_body(self: &mut Self, target: TypeRef, trait_name: Option<String>) -> Impl {
+        let mut methods = Vec::new::<Function>();
+        self.expect("{");
+        while !self.eof() && !self.at("}") {
+            if self.accept("fn") { methods.push(self.parse_function(self.name())); }
+            else { self.report("expected implementation method"); if !self.eof() { self.advance(); } }
+        }
+        self.expect("}");
+        return new Impl { generics: Vec::new::<String>(), trait_name: trait_name, target: target, associated_types: Vec::new::<frontend::ast::AssociatedType>(), methods: methods };
+    }
+
+    fn parse_impl(self: &mut Self) -> Impl {
+        let first = self.parse_type();
+        if self.accept("for") {
+            let target = self.parse_type();
+            if let TypeRef::Named(name) = first {
+                return self.parse_impl_body(target, Some(name));
+            }
+            return self.parse_impl_body(target, None);
+        }
+        return self.parse_impl_body(first, None);
+    }
+
+    fn parse_struct(self: &mut Self, name: String, is_class: bool) -> Struct {
+        let mut fields = Vec::new::<Field>();
+        self.expect("{");
+        while !self.eof() && !self.at("}") {
+            let field_name = self.name();
+            self.expect(":");
+            let ty = self.parse_type();
+            self.accept(",");
+            self.accept(";");
+            fields.push(new Field { name: field_name, ty: ty, default: None, attributes: Vec::new::<Attribute>() });
+        }
+        self.expect("}");
+        return new Struct { name: name, generics: Vec::new::<String>(), concept_bounds: Vec::new::<frontend::ast::ConceptBound>(), fields: fields, attributes: Vec::new::<Attribute>(), is_class: is_class, parent: None };
+    }
+
+    fn parse_enum(self: &mut Self, name: String) -> Enum {
+        let mut variants = Vec::new::<Variant>();
+        self.expect("{");
+        while !self.eof() && !self.at("}") {
+            let variant_name = self.name();
+            variants.push(new Variant { name: variant_name, payload: Vec::new::<TypeRef>() });
+            self.accept(",");
+        }
+        self.expect("}");
+        return new Enum { name: name, generics: Vec::new::<String>(), concept_bounds: Vec::new::<frontend::ast::ConceptBound>(), variants: variants, attributes: Vec::new::<Attribute>() };
+    }
+
+    fn parse_item(self: &mut Self) -> Item {
+        let public = self.accept("pub");
+        if self.accept("fn") {
+            let item = Item::Function(self.parse_function(self.name()));
+            return item;
+        }
+        if self.accept("extern") {
+            self.expect("fn");
+            return Item::Extern(self.parse_extern_function(self.name()));
+        }
+        if self.accept("type") { return Item::TypeAlias(self.parse_type_alias(self.name())); }
+        if self.accept("trait") { return Item::Trait(self.parse_trait(self.name())); }
+        if self.accept("impl") { return Item::Impl(self.parse_impl()); }
+        if self.accept("struct") { return Item::Struct(self.parse_struct(self.name(), false)); }
+        if self.accept("class") { return Item::Struct(self.parse_struct(self.name(), true)); }
+        if self.accept("enum") { return Item::Enum(self.parse_enum(self.name())); }
+        if self.accept("use") {
+            let imported_name = self.name();
+            while self.accept("::") { self.name(); }
+            self.expect(";");
+            return Item::Import(imported_name);
+        }
+        if self.accept("mod") {
+            let module_name = self.name();
+            self.expect(";");
+            return Item::Mod(module_name, 0 as Size);
+        }
+        self.report("unexpected item");
+        if !self.eof() { self.advance(); }
+        return Item::Import(String::from("<error>"));
+    }
+
+    pub fn parse_program(self: &mut Self) -> Program {
+        let mut items = Vec::new::<Item>();
+        while !self.eof() {
+            let item = self.parse_item();
+            let item_id = self.arena.add_item(item);
+            self.arena.set_item_span(item_id, self.current_span());
+            items.push(self.arena.items.get(item_id as i64));
+        }
+        return new Program { items: items, span: self.current_span() };
+    }
+
+    pub fn error_count(self: &Self) -> Size { return self.errors.len(); }
+}
+
+pub fn parse(source: *const u8) -> ParseResult {    
+    let tokens = scan(source);    
+    let mut parser = Parser::new(tokens);    
+    let program = parser.parse_program();
+    let errors = parser.errors;
+    let diagnostics = parser.diagnostics;
+    let arena = parser.arena;
+    let expressions = arena.expressions;
+    let item_spans = arena.item_spans;
+    let types = arena.types;
+    return new ParseResult { program: program, errors: errors, expressions: expressions, diagnostics: diagnostics, item_spans: item_spans, types: types };
+}
+
+#[unsafe]
+pub fn parse_example() -> Size {
+    let source: str = "use std::core; extern fn puts(value: i64) -> i64; type Number = i64; trait Display { fn show(value: i64) -> i64; } struct Thing { value: i64 } impl Display for Thing { fn show(value: i64) -> i64 { return value; } } fn sum(values: Vec<i64>) -> i64 { let mut total: i64 = [1, 2, 3][0]; total = values[0] as i64 + 2 * 3; for item in values { if true { break; } } match _ { _ => { return total; } } }";
+    let result = parse(core::address(source) as (*const u8));
+    return result.errors.len();
+}

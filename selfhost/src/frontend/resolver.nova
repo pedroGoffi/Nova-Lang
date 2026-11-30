@@ -1,0 +1,296 @@
+use std::core;
+use std::core::types::Size;
+use std::collections::vec::Vec;
+use std::text::string::String;
+use std::core::option::Option;
+use frontend::ast::{Program, Item, Span, Diagnostic, DiagnosticSeverity, Expr, Stmt, Param, MatchArm};
+use frontend::parser::parse;
+
+// Name resolution is deliberately separate from parsing.  This first pass
+// builds the module-level symbol table and reports duplicate declarations;
+// later passes can add scopes, imports and type resolution without changing
+// the parser contract.
+pub enum SymbolKind {
+    Function,
+    ExternFunction,
+    Struct,
+    Enum,
+    TypeAlias,
+    Trait,
+    Concept,
+    Module
+}
+
+pub class Symbol {
+    pub name: String,
+    pub kind: SymbolKind,
+    pub span: Span
+}
+
+pub class ResolutionResult {
+    pub symbols: Vec<Symbol>,
+    pub diagnostics: Vec<Diagnostic>
+}
+
+pub class Binding {
+    pub name: String,
+    pub span: Span
+}
+
+pub class Scope {
+    pub bindings: Vec<Binding>
+}
+
+impl Scope {
+    pub static fn new() -> Scope {
+        return new Scope { bindings: Vec::new::<Binding>() };
+    }
+}
+
+pub class Resolver {
+    symbols: Vec<Symbol>,
+    diagnostics: Vec<Diagnostic>,
+    scopes: Vec<Scope>
+}
+
+impl Resolver {
+    pub static fn new() -> Resolver {
+        return new Resolver { symbols: Vec::new::<Symbol>(), diagnostics: Vec::new::<Diagnostic>(), scopes: Vec::new::<Scope>() };
+    }
+
+    fn has_name(self: &Self, name: str) -> bool {
+        let mut index: i64 = 0;
+        while index < self.symbols.len() as i64 {
+            let symbol: &Symbol = self.symbols.get_ref(index);
+            if std::text::string::equals_text(symbol.name.as_str(), name) { return true; }
+            index += 1;
+        }
+        return false;
+    }
+
+    fn define(self: &mut Self, name: String, kind: SymbolKind, span: Span) -> () {
+        if self.has_name(name.as_str()) {
+            self.diagnostics.push(new Diagnostic {
+                severity: DiagnosticSeverity::Error,
+                message: String::from("duplicate declaration"),
+                span: span
+            });
+            return;
+        }
+        self.symbols.push(new Symbol { name: name, kind: kind, span: span });
+        return;
+    }
+
+    fn push_scope(self: &mut Self) -> () {
+        self.scopes.push(Scope::new());
+        return;
+    }
+
+    fn pop_scope(self: &mut Self) -> () {
+        if self.scopes.len() > 0 { self.scopes.pop(); }
+        return;
+    }
+
+    fn local_exists(self: &Self, name: str) -> bool {
+        if self.scopes.len() == 0 { return false; }
+        let current_scope: &Scope = self.scopes.get_ref((self.scopes.len() - 1) as i64);
+        let mut index: i64 = 0;
+        while index < current_scope.bindings.len() as i64 {
+            let binding: &Binding = current_scope.bindings.get_ref(index);
+            if std::text::string::equals_text(binding.name.as_str(), name) { return true; }
+            index += 1;
+        }
+        return false;
+    }
+
+    fn binding_exists(self: &Self, name: str) -> bool {
+        let mut scope_index: i64 = self.scopes.len() as i64 - 1;
+        while scope_index >= 0 {
+            let current_scope: &Scope = self.scopes.get_ref(scope_index);
+            let mut index: i64 = 0;
+            while index < current_scope.bindings.len() as i64 {
+                let binding: &Binding = current_scope.bindings.get_ref(index);
+                if std::text::string::equals_text(binding.name.as_str(), name) { return true; }
+                index += 1;
+            }
+            scope_index -= 1;
+        }
+        return false;
+    }
+
+    fn bind(self: &mut Self, name: String, span: Span) -> () {
+        if self.local_exists(name.as_str()) {
+            self.diagnostics.push(new Diagnostic { severity: DiagnosticSeverity::Error, message: String::from("duplicate local binding"), span: span });
+            return;
+        }
+        if self.scopes.len() == 0 { return; }
+        let index = self.scopes.len() - 1;
+        let target_scope = self.scopes.get_mut(index as i64);
+        target_scope.bindings.push(new Binding { name: name, span: span });
+        return;
+    }
+
+    fn unresolved(self: &mut Self, name: str) -> () {
+        self.diagnostics.push(new Diagnostic { severity: DiagnosticSeverity::Error, message: String::from("unresolved name"), span: Span::unknown() });
+        return;
+    }
+
+    fn resolve_expr(self: &mut Self, expression: &Expr, expressions: &Vec<Expr>) -> () {
+        match expression {
+            Expr::Var(name) => {
+                if !self.binding_exists(name.as_str()) && !self.has_name(name.as_str()) { self.unresolved(name.as_str()); }
+            },
+            Expr::Call(name, args) => {
+                if !self.has_name(name.as_str()) { self.unresolved(name.as_str()); }
+                let mut index: i64 = 0;
+                while index < args.len() as i64 { self.resolve_expr(args.get_ref(index), expressions); index += 1; }
+            },
+            Expr::Binary(left, _, right) => {
+                if *left < expressions.len() { self.resolve_expr(expressions.get_ref(*left as i64), expressions); }
+                if *right < expressions.len() { self.resolve_expr(expressions.get_ref(*right as i64), expressions); }
+            },
+            Expr::Unary(_, child) => {
+                if *child < expressions.len() { self.resolve_expr(expressions.get_ref(*child as i64), expressions); }
+            },
+            Expr::Cast(child, _) => {
+                if *child < expressions.len() { self.resolve_expr(expressions.get_ref(*child as i64), expressions); }
+            },
+            Expr::Field(receiver, _) => {
+                if *receiver < expressions.len() { self.resolve_expr(expressions.get_ref(*receiver as i64), expressions); }
+            },
+            Expr::Deref(receiver) => {
+                if *receiver < expressions.len() { self.resolve_expr(expressions.get_ref(*receiver as i64), expressions); }
+            },
+            Expr::AddressOf(_, receiver) => {
+                if *receiver < expressions.len() { self.resolve_expr(expressions.get_ref(*receiver as i64), expressions); }
+            },
+            Expr::Index(base, index) => {
+                if *base < expressions.len() { self.resolve_expr(expressions.get_ref(*base as i64), expressions); }
+                if *index < expressions.len() { self.resolve_expr(expressions.get_ref(*index as i64), expressions); }
+            },
+            Expr::MethodCall(receiver, _, args, _) => {
+                if *receiver < expressions.len() { self.resolve_expr(expressions.get_ref(*receiver as i64), expressions); }
+                let mut index: i64 = 0;
+                while index < args.len() as i64 { self.resolve_expr(args.get_ref(index), expressions); index += 1; }
+            },
+            Expr::If(condition, then_body, else_body) => {
+                if *condition < expressions.len() { self.resolve_expr(expressions.get_ref(*condition as i64), expressions); }
+                self.resolve_block(then_body, expressions);
+                self.resolve_block(else_body, expressions);
+            },
+            Expr::Array(values) => {
+                let mut index: i64 = 0;
+                while index < values.len() as i64 { self.resolve_expr(values.get_ref(index), expressions); index += 1; }
+            },
+            _ => {}
+        }
+        return;
+    }
+
+    fn resolve_stmt(self: &mut Self, statement: &Stmt, expressions: &Vec<Expr>) -> () {
+        match statement {
+            Stmt::Let(name, _, _, value, _) => { self.resolve_expr(value, expressions); self.bind(String::from(name.as_str()), Span::unknown()); },
+            Stmt::Set(name, value) => { if !self.binding_exists(name.as_str()) { self.unresolved(name.as_str()); } self.resolve_expr(value, expressions); },
+            Stmt::Return(value) => { match value { Some(expression) => { self.resolve_expr(expression, expressions); }, None => {} } },
+            Stmt::Expr(expression) => { self.resolve_expr(expression, expressions); },
+            Stmt::Tail(expression) => { self.resolve_expr(expression, expressions); },
+            Stmt::Defer(expression) => { self.resolve_expr(expression, expressions); },
+            Stmt::If(condition, then_body, else_body) => {
+                self.resolve_expr(condition, expressions); self.push_scope(); self.resolve_block(then_body, expressions); self.pop_scope();
+                match else_body { Some(body) => { self.push_scope(); self.resolve_block(body, expressions); self.pop_scope(); }, None => {} }
+            },
+            Stmt::While(condition, body) => { self.resolve_expr(condition, expressions); self.push_scope(); self.resolve_block(body, expressions); self.pop_scope(); },
+            Stmt::Loop(body) => { self.push_scope(); self.resolve_block(body, expressions); self.pop_scope(); },
+            Stmt::Unsafe(body) => { self.push_scope(); self.resolve_block(body, expressions); self.pop_scope(); },
+            Stmt::For(name, start, end, body) => { self.resolve_expr(start, expressions); self.resolve_expr(end, expressions); self.push_scope(); self.bind(String::from(name.as_str()), Span::unknown()); self.resolve_block(body, expressions); self.pop_scope(); },
+            Stmt::ForEach(name, iterable, body) => { self.resolve_expr(iterable, expressions); self.push_scope(); self.bind(String::from(name.as_str()), Span::unknown()); self.resolve_block(body, expressions); self.pop_scope(); },
+            Stmt::CompoundSet(name, _, value) => { if !self.binding_exists(name.as_str()) { self.unresolved(name.as_str()); } self.resolve_expr(value, expressions); },
+            Stmt::FieldSet(_, _, _, value) => { self.resolve_expr(value, expressions); },
+            Stmt::DerefSet(name, value) => { if !self.binding_exists(name.as_str()) { self.unresolved(name.as_str()); } self.resolve_expr(value, expressions); },
+            Stmt::Match(value, arms) => { self.resolve_expr(value, expressions); let mut index: i64 = 0; while index < arms.len() as i64 { let arm: &MatchArm = arms.get_ref(index); self.push_scope(); self.resolve_block(&arm.body, expressions); self.pop_scope(); index += 1; } },
+            _ => {}
+        }
+        return;
+    }
+
+    fn resolve_block(self: &mut Self, body: &Vec<Stmt>, expressions: &Vec<Expr>) -> () {
+        let mut index: i64 = 0;
+        while index < body.len() as i64 { self.resolve_stmt(body.get_ref(index), expressions); index += 1; }
+        return;
+    }
+
+    fn resolve_item_body(self: &mut Self, item: &Item, expressions: &Vec<Expr>) -> () {
+        match item {
+            Item::Function(function) => {
+                self.push_scope();
+                let mut index: i64 = 0;
+                while index < function.params.len() as i64 {
+                    let parameter: &Param = function.params.get_ref(index);
+                    self.bind(String::from(parameter.name.as_str()), Span::unknown());
+                    index += 1;
+                }
+                self.resolve_block(&function.body, expressions);
+                self.pop_scope();
+            },
+            _ => {}
+        }
+        return;
+    }
+
+    fn define_item(self: &mut Self, item: &Item, span: Span) -> () {
+        match item {
+            Item::Function(function) => { self.define(String::from(function.name.as_str()), SymbolKind::Function, span); },
+            Item::Extern(function) => { self.define(String::from(function.name.as_str()), SymbolKind::ExternFunction, span); },
+            Item::Struct(value) => { self.define(String::from(value.name.as_str()), SymbolKind::Struct, span); },
+            Item::Enum(value) => { self.define(String::from(value.name.as_str()), SymbolKind::Enum, span); },
+            Item::TypeAlias(value) => { self.define(String::from(value.name.as_str()), SymbolKind::TypeAlias, span); },
+            Item::Trait(value) => { self.define(String::from(value.name.as_str()), SymbolKind::Trait, span); },
+            Item::Concept(value) => { self.define(String::from(value.name.as_str()), SymbolKind::Concept, span); },
+            Item::Mod(name, _) => { self.define(String::from(name.as_str()), SymbolKind::Module, span); },
+            _ => {}
+        }
+        return;
+    }
+
+    fn span_for(self: &Self, spans: &Vec<Span>, index: i64) -> Span {
+        if index < spans.len() as i64 { return spans.get(index); }
+        return Span::unknown();
+    }
+
+    pub fn resolve(self: &mut Self, program: &Program, item_spans: &Vec<Span>, expressions: &Vec<Expr>) -> () {
+        let mut index: i64 = 0;
+        while index < program.items.len() as i64 {
+            let item: &Item = program.items.get_ref(index);
+            let span = self.span_for(item_spans, index);
+            self.define_item(item, span);
+            index += 1;
+        }
+        index = 0;
+        while index < program.items.len() as i64 {
+            self.resolve_item_body(program.items.get_ref(index), expressions);
+            index += 1;
+        }
+        return;
+    }
+
+    pub fn finish(self: Self) -> ResolutionResult {
+        let symbols = self.symbols;
+        let diagnostics = self.diagnostics;
+        return new ResolutionResult { symbols: symbols, diagnostics: diagnostics };
+    }
+}
+
+pub fn resolve(program: &Program, item_spans: &Vec<Span>, expressions: &Vec<Expr>) -> ResolutionResult {
+    let mut resolver = Resolver::new();
+    resolver.resolve(program, item_spans, expressions);
+    return resolver.finish();
+}
+
+#[unsafe]
+pub fn resolve_example() -> Size {
+    let source: str = "fn main() -> i64 { let value: i64 = missing; if true { let value: i64 = 1; } return value; } fn main() -> i64 { return 1; }";
+    let parsed = parse(core::address(source) as (*const u8));
+    let result = resolve(&parsed.program, &parsed.item_spans, &parsed.expressions);
+    println!("resolver symbols: {}, diagnostics: {}", result.symbols.len(), result.diagnostics.len());
+    return result.diagnostics.len();
+}

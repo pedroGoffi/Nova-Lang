@@ -4,6 +4,7 @@ pub enum TypeRef {
     Named(String),
     Applied(String, Vec<TypeRef>),
     Array(Box<TypeRef>, usize),
+    Slice(Box<TypeRef>),
     Pointer {
         mutable: bool,
         inner: Box<TypeRef>,
@@ -51,6 +52,7 @@ pub enum Item {
     /// Lexical import, resolved by the module linker.
     Use {
         path: String,
+        alias: Option<String>,
         at: usize,
     },
     /// Visibility marker. Package loader enforces it before lowering.
@@ -114,7 +116,10 @@ pub enum ConceptExpr {
 }
 #[derive(Debug, Clone)]
 pub enum Requirement {
-    AssociatedType { owner: String, item: String },
+    AssociatedType {
+        owner: String,
+        item: String,
+    },
     Field {
         variable: String,
         field: String,
@@ -214,7 +219,9 @@ pub fn function_is_unsafe(attributes: &[Attribute], context: &str) -> Result<boo
                 ))
             }
             ("derive", _) => {
-                return Err(format!("unsupported function attribute 'derive' on {context}; derive applies to types"));
+                return Err(format!(
+                    "unsupported function attribute 'derive' on {context}; derive applies to types"
+                ));
             }
             ("pure" | "io" | "async" | "const", []) => {}
             ("pure" | "io" | "async" | "const", _) => {
@@ -392,7 +399,11 @@ pub enum Expr {
     Str(String),
     Unit,
     /// Control flow as a typed value. The two branches must yield the same type.
-    If { condition: Box<Expr>, then_body: Vec<Stmt>, else_body: Vec<Stmt> },
+    If {
+        condition: Box<Expr>,
+        then_body: Vec<Stmt>,
+        else_body: Vec<Stmt>,
+    },
     /// A lexical scope whose final expression supplies the value.
     Block(Vec<Stmt>),
     Var(String),
@@ -410,6 +421,11 @@ pub enum Expr {
     Field(Box<Expr>, String),
     Array(Vec<Expr>),
     Index(Box<Expr>, Box<Expr>),
+    Slice {
+        value: Box<Expr>,
+        start: Box<Expr>,
+        end: Box<Expr>,
+    },
     AddressOf {
         mutable: bool,
         value: Box<Expr>,
@@ -462,32 +478,67 @@ pub enum BinaryOp {
 /// With one method the author chooses any method name (e.g. `merge`).
 /// For multi-operator traits each named method binds its own operator key.
 pub fn operator_trait_method<'a>(definition: &'a Trait, key: &str) -> Option<&'a str> {
-    if !definition.attributes.iter().any(|a|a.name=="operator" && a.args.iter().any(|v|v==key)) {
+    if !definition
+        .attributes
+        .iter()
+        .any(|a| a.name == "operator" && a.args.iter().any(|v| v == key))
+    {
         return None;
     }
     if definition.methods.len() == 1 {
         return Some(definition.methods[0].name.as_str());
     }
-    definition.methods.iter().find(|m|m.name==key).map(|m|m.name.as_str())
+    definition
+        .methods
+        .iter()
+        .find(|m| m.name == key)
+        .map(|m| m.name.as_str())
 }
 
 /// Operator identifier used by declarative `#[operator(...)]` in Nova code.
 /// No trait or method name is fixed here; those contracts belong to `.nova`.
 pub fn operator_key(op: BinaryOp) -> Option<&'static str> {
     Some(match op {
-        BinaryOp::Add => "add", BinaryOp::Sub => "sub", BinaryOp::Mul => "mul",
-        BinaryOp::Div => "div", BinaryOp::Rem => "rem", BinaryOp::Eq => "eq",
-        BinaryOp::Ne => "ne", BinaryOp::Lt => "lt", BinaryOp::Le => "le",
-        BinaryOp::Gt => "gt", BinaryOp::Ge => "ge", BinaryOp::BitAnd => "bit_and",
-        BinaryOp::BitOr => "bit_or", BinaryOp::BitXor => "bit_xor",
-        BinaryOp::Shl => "shift_left", BinaryOp::Shr => "shift_right",
+        BinaryOp::Add => "add",
+        BinaryOp::Sub => "sub",
+        BinaryOp::Mul => "mul",
+        BinaryOp::Div => "div",
+        BinaryOp::Rem => "rem",
+        BinaryOp::Eq => "eq",
+        BinaryOp::Ne => "ne",
+        BinaryOp::Lt => "lt",
+        BinaryOp::Le => "le",
+        BinaryOp::Gt => "gt",
+        BinaryOp::Ge => "ge",
+        BinaryOp::BitAnd => "bit_and",
+        BinaryOp::BitOr => "bit_or",
+        BinaryOp::BitXor => "bit_xor",
+        BinaryOp::Shl => "shift_left",
+        BinaryOp::Shr => "shift_right",
         BinaryOp::And | BinaryOp::Or => return None, // preserves lazy evaluation
     })
 }
 
 pub fn valid_operator_key(key: &str) -> bool {
-    ["add","sub","mul","div","rem","eq","ne","lt","le","gt","ge",
-     "bit_and","bit_or","bit_xor","shift_left","shift_right"].contains(&key)
+    [
+        "add",
+        "sub",
+        "mul",
+        "div",
+        "rem",
+        "eq",
+        "ne",
+        "lt",
+        "le",
+        "gt",
+        "ge",
+        "bit_and",
+        "bit_or",
+        "bit_xor",
+        "shift_left",
+        "shift_right",
+    ]
+    .contains(&key)
 }
 
 /// Builds one of the existing assignment statements after parsing the common
@@ -649,10 +700,12 @@ pub fn cascade_expr(
         // generated block. The surface pass can resolve a concrete static
         // constructor directly; keeping the marker nested in a block loses
         // that expected-type context in the bootstrap pipeline.
-        (Expr::Call(marker, args), Some(TypeRef::Named(name)))
-            if marker == "__nova_target_new" => Expr::Call(format!("{name}::new"), args),
+        (Expr::Call(marker, args), Some(TypeRef::Named(name))) if marker == "__nova_target_new" => {
+            Expr::Call(format!("{name}::new"), args)
+        }
         (Expr::Call(marker, args), Some(TypeRef::Applied(name, types)))
-            if marker == "__nova_target_new" => {
+            if marker == "__nova_target_new" =>
+        {
             Expr::GenericCall(format!("{name}::new"), types.clone(), args)
         }
         (base, _) => base,
@@ -725,7 +778,11 @@ pub fn replace_stmt(name: String, value: Expr) -> Stmt {
 /// This check runs on the parsed AST, before surface type inference.
 fn value_if_chain(stmt: &Stmt) -> bool {
     match stmt {
-        Stmt::If { then_body, else_body: Some(other), .. } => {
+        Stmt::If {
+            then_body,
+            else_body: Some(other),
+            ..
+        } => {
             if !matches!(then_body.last(), Some(Stmt::Tail(_))) {
                 return false;
             }
@@ -743,13 +800,23 @@ fn value_if_chain(stmt: &Stmt) -> bool {
 
 fn final_if_as_expression(stmt: Stmt) -> Expr {
     match stmt {
-        Stmt::If { condition, then_body, else_body: Some(other) } => {
+        Stmt::If {
+            condition,
+            then_body,
+            else_body: Some(other),
+        } => {
             let else_body = if other.len() == 1 && matches!(other.first(), Some(Stmt::If { .. })) {
-                vec![Stmt::Tail(final_if_as_expression(other.into_iter().next().unwrap()))]
+                vec![Stmt::Tail(final_if_as_expression(
+                    other.into_iter().next().unwrap(),
+                ))]
             } else {
                 other
             };
-            Expr::If { condition: Box::new(condition), then_body, else_body }
+            Expr::If {
+                condition: Box::new(condition),
+                then_body,
+                else_body,
+            }
         }
         _ => unreachable!("only value-producing if chains may become expressions"),
     }
@@ -775,7 +842,10 @@ pub fn refutable_let_else(
                 pattern: Pattern::Variant { path, bindings },
                 body: vec![Stmt::Expr(Expr::Var(REFUTABLE_LET_CONTINUATION.into()))],
             },
-            MatchArm { pattern: Pattern::Wildcard, body: failure },
+            MatchArm {
+                pattern: Pattern::Wildcard,
+                body: failure,
+            },
         ],
     }
 }
@@ -786,16 +856,22 @@ pub fn refutable_let_else(
 fn branch_exits(body: &[Stmt]) -> bool {
     match body.last() {
         Some(Stmt::Return(_) | Stmt::Break | Stmt::Continue) => true,
-        Some(Stmt::If { then_body, else_body: Some(other), .. }) =>
-            branch_exits(then_body) && branch_exits(other),
-        Some(Stmt::Match { arms, .. }) if !arms.is_empty() =>
-            arms.iter().all(|arm| branch_exits(&arm.body)),
+        Some(Stmt::If {
+            then_body,
+            else_body: Some(other),
+            ..
+        }) => branch_exits(then_body) && branch_exits(other),
+        Some(Stmt::Match { arms, .. }) if !arms.is_empty() => {
+            arms.iter().all(|arm| branch_exits(&arm.body))
+        }
         _ => false,
     }
 }
 
 fn is_refutable_let_marker(stmt: &Stmt) -> bool {
-    let Stmt::Match { arms, .. } = stmt else { return false };
+    let Stmt::Match { arms, .. } = stmt else {
+        return false;
+    };
     matches!(arms.as_slice(), [success, failure]
         if matches!(&success.body[..], [Stmt::Expr(Expr::Var(name))] if name == REFUTABLE_LET_CONTINUATION)
         && matches!(&failure.pattern, Pattern::Wildcard))
@@ -805,10 +881,17 @@ fn is_refutable_let_marker(stmt: &Stmt) -> bool {
 // the initializer once. The ordinary field/index type checker does the rest.
 const DESTRUCTURE_PREFIX: &str = "__nova_internal_destructure__";
 pub fn destructure_binding(owner: Option<String>, names: Vec<String>, init: Expr) -> Stmt {
-    let shape = if let Some(owner) = owner { format!("struct:{owner}") } else { "array".into() };
+    let shape = if let Some(owner) = owner {
+        format!("struct:{owner}")
+    } else {
+        "array".into()
+    };
     Stmt::Let {
         name: format!("{DESTRUCTURE_PREFIX}{shape}\u{1f}{}", names.join("\u{1f}")),
-        mutable: false, ty: None, init, defer: None,
+        mutable: false,
+        ty: None,
+        init,
+        defer: None,
     }
 }
 
@@ -825,34 +908,56 @@ pub fn normalize_block_tail(mut statements: Vec<Stmt>) -> Vec<Stmt> {
     let mut expanded = Vec::with_capacity(statements.len());
     for (idx, statement) in statements.into_iter().enumerate() {
         match statement {
-            Stmt::Let {name, init, ..} if name.starts_with(DESTRUCTURE_PREFIX) => {
+            Stmt::Let { name, init, .. } if name.starts_with(DESTRUCTURE_PREFIX) => {
                 let body = &name[DESTRUCTURE_PREFIX.len()..];
-                let (shape, members) = body.split_once('\u{1f}').unwrap_or((body,""));
-                let members: Vec<&str> = members.split('\u{1f}').filter(|s| !s.is_empty()).collect();
-                let unique=format!("__nova_destructure_{idx}");
-                let ty=shape.strip_prefix("struct:").map(|t| TypeRef::Named(t.to_string()));
-                expanded.push(Stmt::Let {name:unique.clone(),mutable:false,ty,init,defer:None});
-                for (index,member) in members.iter().enumerate() {
+                let (shape, members) = body.split_once('\u{1f}').unwrap_or((body, ""));
+                let members: Vec<&str> =
+                    members.split('\u{1f}').filter(|s| !s.is_empty()).collect();
+                let unique = format!("__nova_destructure_{idx}");
+                let ty = shape
+                    .strip_prefix("struct:")
+                    .map(|t| TypeRef::Named(t.to_string()));
+                expanded.push(Stmt::Let {
+                    name: unique.clone(),
+                    mutable: false,
+                    ty,
+                    init,
+                    defer: None,
+                });
+                for (index, member) in members.iter().enumerate() {
                     // Duplicate names are rejected by normal local checking.
-                    let access=if shape=="array" {
-                        Expr::Index(Box::new(Expr::Var(unique.clone())),Box::new(Expr::Int(index.to_string())))
+                    let access = if shape == "array" {
+                        Expr::Index(
+                            Box::new(Expr::Var(unique.clone())),
+                            Box::new(Expr::Int(index.to_string())),
+                        )
                     } else {
-                        Expr::Field(Box::new(Expr::Var(unique.clone())),(*member).to_string())
+                        Expr::Field(Box::new(Expr::Var(unique.clone())), (*member).to_string())
                     };
-                    expanded.push(Stmt::Let {name:(*member).into(),mutable:false,ty:None,init:access,defer:None});
+                    expanded.push(Stmt::Let {
+                        name: (*member).into(),
+                        mutable: false,
+                        ty: None,
+                        init: access,
+                        defer: None,
+                    });
                 }
             }
             other => expanded.push(other),
         }
     }
-    let mut statements=expanded;
+    let mut statements = expanded;
     // Right-to-left continuation lowering gives each binding lexical scope
     // over the remainder of its enclosing block. The underlying match already
     // evaluates its subject once and checks enum variants and payload types.
     for index in (0..statements.len()).rev() {
-        if !is_refutable_let_marker(&statements[index]) { continue; }
+        if !is_refutable_let_marker(&statements[index]) {
+            continue;
+        }
         let rest = statements.split_off(index + 1);
-        let Stmt::Match { arms, .. } = &mut statements[index] else { unreachable!() };
+        let Stmt::Match { arms, .. } = &mut statements[index] else {
+            unreachable!()
+        };
         if !branch_exits(&arms[1].body) {
             // Produce a precise diagnostic through the ordinary semantic
             // checker rather than silently falling through with an unbound
@@ -871,35 +976,52 @@ pub fn normalize_block_tail(mut statements: Vec<Stmt>) -> Vec<Stmt> {
 /// independent of string-literal decoding: one scalar, not one UTF-8 byte.
 /// The parser keeps the original token until the surface diagnostic pass.
 pub fn decode_char_literal(raw: &str) -> Result<char, String> {
-    let content = raw.strip_prefix('\'').and_then(|s| s.strip_suffix('\''))
-        .ok_or_else(|| "error[NOVA-CHAR001]: expected single-quoted character literal".to_string())?;
+    let content = raw
+        .strip_prefix('\'')
+        .and_then(|s| s.strip_suffix('\''))
+        .ok_or_else(|| {
+            "error[NOVA-CHAR001]: expected single-quoted character literal".to_string()
+        })?;
     if content.is_empty() {
         return Err("error[NOVA-CHAR001]: character literal cannot be empty".into());
     }
     let result = if let Some(rest) = content.strip_prefix('\\') {
         match rest {
-            "n" => '\n', "r" => '\r', "t" => '\t', "0" => '\0',
-            "\\" => '\\', "'" => '\'', "\"" => '"',
+            "n" => '\n',
+            "r" => '\r',
+            "t" => '\t',
+            "0" => '\0',
+            "\\" => '\\',
+            "'" => '\'',
+            "\"" => '"',
             _ if rest.starts_with("u{") && rest.ends_with('}') => {
-                let hex = &rest[2..rest.len()-1];
-                if hex.is_empty() || hex.len()>6 || !hex.bytes().all(|b|b.is_ascii_hexdigit()) {
+                let hex = &rest[2..rest.len() - 1];
+                if hex.is_empty() || hex.len() > 6 || !hex.bytes().all(|b| b.is_ascii_hexdigit()) {
                     return Err("error[NOVA-CHAR002]: expected \\u{1..6 hexadecimal digits}".into());
                 }
-                let code = u32::from_str_radix(hex,16)
+                let code = u32::from_str_radix(hex, 16)
                     .map_err(|_| "error[NOVA-CHAR002]: invalid Unicode escape".to_string())?;
-                char::from_u32(code).ok_or_else(||
-                    "error[NOVA-CHAR002]: Unicode escape is not a valid scalar value".to_string())?
+                char::from_u32(code).ok_or_else(|| {
+                    "error[NOVA-CHAR002]: Unicode escape is not a valid scalar value".to_string()
+                })?
             }
-            _ if rest.starts_with('x') && rest.len()==3 && rest[1..].bytes().all(|b|b.is_ascii_hexdigit()) => {
-                let code = u32::from_str_radix(&rest[1..],16).unwrap();
+            _ if rest.starts_with('x')
+                && rest.len() == 3
+                && rest[1..].bytes().all(|b| b.is_ascii_hexdigit()) =>
+            {
+                let code = u32::from_str_radix(&rest[1..], 16).unwrap();
                 char::from_u32(code).unwrap()
             }
-            _ => return Err(format!("error[NOVA-CHAR002]: unknown character escape \\{rest}")),
+            _ => {
+                return Err(format!(
+                    "error[NOVA-CHAR002]: unknown character escape \\{rest}"
+                ))
+            }
         }
     } else {
-        let mut chars=content.chars();
-        let c=chars.next().unwrap();
-        if chars.next().is_some() || c=='\n' || c=='\r' {
+        let mut chars = content.chars();
+        let c = chars.next().unwrap();
+        if chars.next().is_some() || c == '\n' || c == '\r' {
             return Err("error[NOVA-CHAR001]: character literal must contain exactly one Unicode scalar value".into());
         }
         c

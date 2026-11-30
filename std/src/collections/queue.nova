@@ -1,0 +1,12 @@
+use std::collections::deque::Deque;
+use std::core::types::Size;
+
+pub class Queue<T> { values: Deque<T> }
+impl<T> Queue<T> {
+    static fn new() -> Self { return new Queue<T> { values: Deque::new::<T>() }; }
+    fn len(self: &Queue<T>) -> Size { return self.values.len(); }
+    fn is_empty(self: &Queue<T>) -> bool { return self.values.is_empty(); }
+    fn push(self: &mut Queue<T>, value: T) -> () { self.values.push_back(value); return; }
+    fn pop(self: &mut Queue<T>) -> T { return self.values.pop_front(); }
+    fn front(self: &Queue<T>) -> &T { return self.values.front_ref(); }
+}

@@ -123,6 +123,9 @@ impl TypesAndTraits {
                 Box::new(self.type_ref(inner, namespace, stack)?),
                 *length,
             )),
+            TypeRef::Slice(inner) => Ok(TypeRef::Slice(Box::new(
+                self.type_ref(inner, namespace, stack)?,
+            ))),
             TypeRef::Pointer { mutable, inner } => Ok(TypeRef::Pointer {
                 mutable: *mutable,
                 inner: Box::new(self.type_ref(inner, namespace, stack)?),
@@ -146,12 +149,16 @@ impl TypesAndTraits {
     }
     fn expression(&self, expression: &mut Expr, namespace: &str) -> Result<(), String> {
         match expression {
-            Expr::If { condition, then_body, else_body } => {
-                self.expression(condition,namespace)?;
-                self.statements(then_body,namespace)?;
-                self.statements(else_body,namespace)?;
+            Expr::If {
+                condition,
+                then_body,
+                else_body,
+            } => {
+                self.expression(condition, namespace)?;
+                self.statements(then_body, namespace)?;
+                self.statements(else_body, namespace)?;
             }
-            Expr::Block(body) => self.statements(body,namespace)?,
+            Expr::Block(body) => self.statements(body, namespace)?,
             Expr::Lambda {
                 params,
                 result,
@@ -211,6 +218,11 @@ impl TypesAndTraits {
                 self.expression(left, namespace)?;
                 self.expression(right, namespace)?;
             }
+            Expr::Slice { value, start, end } => {
+                self.expression(value, namespace)?;
+                self.expression(start, namespace)?;
+                self.expression(end, namespace)?;
+            }
             Expr::Unary(_, value)
             | Expr::Deref(value)
             | Expr::Yield(value)
@@ -233,7 +245,9 @@ impl TypesAndTraits {
     /// an ordinary AST node and only canonicalize its path here, before the
     /// surface resolver searches generated methods.
     fn expand_alias_in_path(&self, path: &mut String, namespace: &str) -> Result<(), String> {
-        let Some((owner, member)) = path.rsplit_once("::") else { return Ok(()); };
+        let Some((owner, member)) = path.rsplit_once("::") else {
+            return Ok(());
+        };
         let resolved = self.type_ref(
             &TypeRef::Named(owner.to_string()),
             namespace,
@@ -265,7 +279,8 @@ impl TypesAndTraits {
                 | Stmt::FieldSet { value, .. }
                 | Stmt::DerefSet { value, .. }
                 | Stmt::CompoundSet { value, .. }
-                | Stmt::Expr(value) | Stmt::Tail(value)
+                | Stmt::Expr(value)
+                | Stmt::Tail(value)
                 | Stmt::Return(Some(value)) => self.expression(value, namespace)?,
                 Stmt::If {
                     condition,
@@ -331,6 +346,11 @@ impl TypesAndTraits {
                 Box::new(Self::substitute_parameter(inner, type_parameter, target)),
                 *count,
             ),
+            TypeRef::Slice(inner) => TypeRef::Slice(Box::new(Self::substitute_parameter(
+                inner,
+                type_parameter,
+                target,
+            ))),
             TypeRef::Pointer { mutable, inner } => TypeRef::Pointer {
                 mutable: *mutable,
                 inner: Box::new(Self::substitute_parameter(inner, type_parameter, target)),
@@ -373,6 +393,7 @@ impl TypesAndTraits {
             TypeRef::Array(t, n) => {
                 TypeRef::Array(Box::new(Self::assoc_type(t, self_type, bindings)), *n)
             }
+            TypeRef::Slice(t) => TypeRef::Slice(Box::new(Self::assoc_type(t, self_type, bindings))),
             TypeRef::Pointer { mutable, inner } => TypeRef::Pointer {
                 mutable: *mutable,
                 inner: Box::new(Self::assoc_type(inner, self_type, bindings)),
@@ -573,16 +594,30 @@ impl TypesAndTraits {
         Ok(())
     }
 
-    fn validate_impl_coherence(&self, items: &[Item], namespace: &str, seen: &mut HashSet<String>) -> Result<(),String> {
+    fn validate_impl_coherence(
+        &self,
+        items: &[Item],
+        namespace: &str,
+        seen: &mut HashSet<String>,
+    ) -> Result<(), String> {
         for item in items {
             match item {
-                Item::Public(x) => self.validate_impl_coherence(std::slice::from_ref(x.as_ref()),namespace,seen)?,
-                Item::Namespace{name,items} => self.validate_impl_coherence(items,&qualify(namespace,name),seen)?,
-                Item::Impl(x) => if let Some(name) = &x.trait_name {
-                    let (resolved,_) = lexical(&self.traits,namespace,name).ok_or_else(||format!("unknown trait '{name}'"))?;
-                    let key = format!("{resolved} for {namespace}::{:?}",x.target);
-                    if !seen.insert(key.clone()) {return Err(format!("error[NOVA-OP003]: overlapping impl {key}"));}
-                },
+                Item::Public(x) => {
+                    self.validate_impl_coherence(std::slice::from_ref(x.as_ref()), namespace, seen)?
+                }
+                Item::Namespace { name, items } => {
+                    self.validate_impl_coherence(items, &qualify(namespace, name), seen)?
+                }
+                Item::Impl(x) => {
+                    if let Some(name) = &x.trait_name {
+                        let (resolved, _) = lexical(&self.traits, namespace, name)
+                            .ok_or_else(|| format!("unknown trait '{name}'"))?;
+                        let key = format!("{resolved} for {namespace}::{:?}", x.target);
+                        if !seen.insert(key.clone()) {
+                            return Err(format!("error[NOVA-OP003]: overlapping impl {key}"));
+                        }
+                    }
+                }
                 _ => {}
             }
         }
@@ -609,7 +644,15 @@ impl TypesAndTraits {
             .ok_or_else(|| format!("unknown trait '{name}'"))?;
         let mut operator_keys = HashSet::new();
         for attribute in &definition.attributes {
-            if matches!(attribute.name.as_str(), "meta_attribute" | "meta_effect" | "meta_protocol" | "meta_derive" | "meta_derive_impl") {
+            if matches!(
+                attribute.name.as_str(),
+                "builtin"
+                    | "meta_attribute"
+                    | "meta_effect"
+                    | "meta_protocol"
+                    | "meta_derive"
+                    | "meta_derive_impl"
+            ) {
                 continue; // Nova Meta validated these source declarations.
             }
             if attribute.name != "operator" || attribute.args.is_empty() {
@@ -617,10 +660,14 @@ impl TypesAndTraits {
             }
             for key in &attribute.args {
                 if !ast::valid_operator_key(key) || !operator_keys.insert(key) {
-                    return Err(format!("invalid or duplicated operator '{key}' declared on trait '{name}'"));
+                    return Err(format!(
+                        "invalid or duplicated operator '{key}' declared on trait '{name}'"
+                    ));
                 }
-                if ast::operator_trait_method(definition,key).is_none() {
-                    return Err(format!("operator '{key}' on trait '{name}' has no corresponding method"));
+                if ast::operator_trait_method(definition, key).is_none() {
+                    return Err(format!(
+                        "operator '{key}' on trait '{name}' has no corresponding method"
+                    ));
                 }
             }
         }
@@ -672,8 +719,8 @@ impl TypesAndTraits {
                     let mut concrete = value.clone();
                     for field in &mut concrete.fields {
                         self.alias(&mut field.ty, namespace)?;
-                        if let Some(default)=&mut field.default {
-                            self.expression(default,namespace)?;
+                        if let Some(default) = &mut field.default {
+                            self.expression(default, namespace)?;
                         }
                     }
                     if let Some(parent) = &mut concrete.parent {
@@ -714,12 +761,15 @@ impl TypesAndTraits {
                     // No separate runtime/operator implementation is created.
                     for method in &mut transformed.methods {
                         if let Some(key) = method.name.strip_prefix("__nova_op__") {
-                            let trait_name = block.trait_name.as_ref().ok_or_else(||
-                                format!("operator '{key}' requires `impl Trait for Type`"))?;
+                            let trait_name = block.trait_name.as_ref().ok_or_else(|| {
+                                format!("operator '{key}' requires `impl Trait for Type`")
+                            })?;
                             let (_, (definition, _)) = lexical(&self.traits, namespace, trait_name)
-                                .ok_or_else(||format!("unknown operator trait '{trait_name}'"))?;
-                            method.name = ast::operator_trait_method(definition,key)
-                                .ok_or_else(||format!("trait '{trait_name}' does not bind #[operator({key})]"))?
+                                .ok_or_else(|| format!("unknown operator trait '{trait_name}'"))?;
+                            method.name = ast::operator_trait_method(definition, key)
+                                .ok_or_else(|| {
+                                    format!("trait '{trait_name}' does not bind #[operator({key})]")
+                                })?
                                 .to_string();
                         }
                     }
@@ -790,7 +840,7 @@ pub fn lower(program: &ast::Program) -> Result<ast::Program, String> {
         let mut stack = vec![name.clone()];
         analyzer.type_ref(target, namespace, &mut stack)?;
     }
-    analyzer.validate_impl_coherence(&program.items,"",&mut HashSet::new())?;
+    analyzer.validate_impl_coherence(&program.items, "", &mut HashSet::new())?;
     let mut completed = HashSet::new();
     for trait_name in analyzer.traits.keys() {
         analyzer.validate_trait_graph(trait_name, &mut Vec::new(), &mut completed)?;

@@ -1,0 +1,33 @@
+use std::collections::vec::Vec;
+use std::core::types::Size;
+use inst::inst::Instruction;
+
+// Mutable bytecode builder used by a future lexer/parser/compiler frontend.
+// Branches can be emitted before their destination is known and patched once
+// the corresponding source block has been compiled.
+pub class Bytecode {
+    instructions: Vec<Instruction>
+}
+
+impl Bytecode {
+    pub static fn new() -> Bytecode {
+        return new Bytecode { instructions: Vec::new::<Instruction>() };
+    }
+
+    pub fn offset(self: &Self) -> Size { return self.instructions.len(); }
+
+    pub fn emit(self: &mut Self, instruction: Instruction) -> Size {
+        let location = self.instructions.len();
+        self.instructions.push(instruction);
+        return location;
+    }
+
+    pub fn patch(self: &mut Self, location: Size, instruction: Instruction) -> () {
+        self.instructions.set(location as i64, instruction);
+        return;
+    }
+
+    pub fn finish(self: Bytecode) -> Vec<Instruction> {
+        return self.instructions;
+    }
+}

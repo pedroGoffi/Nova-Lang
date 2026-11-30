@@ -1,0 +1,606 @@
+use std::core::types::Size;
+use std::core::value::Display;
+use std::text::string::String;
+use std::collections::vec::Vec;
+use frontend::lowering::{LoweringResult, LoweredFunction, LoweredExpressionKind, FunctionId, ValueId, BlockId};
+use frontend::lowering::LoweredStatementKind;
+use frontend::typecheck::SemanticType;
+use frontend::ast::Span;
+
+pub typedef LabelId = Size;
+pub typedef LocalId = Size;
+
+pub enum InstructionKind {
+    BeginFunction,
+    EndFunction,
+    Binding,
+    Assignment,
+    Return,
+    Branch,
+    Loop,
+    Iteration,
+    Control,
+    Expression,
+    Defer,
+    Unsafe,
+    Match,
+    Const,
+    Load,
+    Store,
+    Unary,
+    Binary,
+    Call,
+    CallIndirect,
+    Aggregate,
+    Access,
+    FieldLoad,
+    IndexLoad,
+    Cast,
+    ControlValue,
+    Macro
+    ,BlockStart
+    ,ElseBlockStart
+    ,BlockEnd
+    ,BranchIf
+    ,Jump
+    ,LoopStart
+    ,Break
+    ,Continue
+}
+
+impl Display for InstructionKind {
+    fn to_string(self: &Self) -> str {
+        match self {
+            InstructionKind::BeginFunction => { return "begin_function"; },
+            InstructionKind::EndFunction => { return "end_function"; },
+            InstructionKind::Binding => { return "binding"; },
+            InstructionKind::Assignment => { return "assignment"; },
+            InstructionKind::Return => { return "return"; },
+            InstructionKind::Branch => { return "branch"; },
+            InstructionKind::Loop => { return "loop"; },
+            InstructionKind::Iteration => { return "iteration"; },
+            InstructionKind::Control => { return "control"; },
+            InstructionKind::Expression => { return "expression"; },
+            InstructionKind::Defer => { return "defer"; },
+            InstructionKind::Unsafe => { return "unsafe"; },
+            InstructionKind::Match => { return "match"; },
+            InstructionKind::Const => { return "const"; },
+            InstructionKind::Load => { return "load"; },
+            InstructionKind::Store => { return "store"; },
+            InstructionKind::Unary => { return "unary"; },
+            InstructionKind::Binary => { return "binary"; },
+            InstructionKind::Call => { return "call"; },
+            InstructionKind::CallIndirect => { return "call_indirect"; },
+            InstructionKind::Aggregate => { return "aggregate"; },
+            InstructionKind::Access => { return "access"; },
+            InstructionKind::FieldLoad => { return "field_load"; },
+            InstructionKind::IndexLoad => { return "index_load"; },
+            InstructionKind::Cast => { return "cast"; },
+            InstructionKind::ControlValue => { return "control_value"; },
+            InstructionKind::Macro => { return "macro"; }
+            InstructionKind::BlockStart => { return "block_start"; },
+            InstructionKind::ElseBlockStart => { return "else_block_start"; },
+            InstructionKind::BlockEnd => { return "block_end"; },
+            InstructionKind::BranchIf => { return "branch_if"; },
+            InstructionKind::Jump => { return "jump"; },
+            InstructionKind::LoopStart => { return "loop_start"; },
+            InstructionKind::Break => { return "break"; },
+            InstructionKind::Continue => { return "continue"; }
+        }
+    }
+}
+
+fn control_instruction(statement: &LoweredStatementKind, target: &String) -> InstructionKind {
+    match statement {
+        LoweredStatementKind::Branch => { return InstructionKind::BranchIf; },
+        LoweredStatementKind::ElseBranch => { return InstructionKind::BlockStart; },
+        LoweredStatementKind::Loop => { return InstructionKind::LoopStart; },
+        LoweredStatementKind::Iteration => { return InstructionKind::LoopStart; },
+        LoweredStatementKind::Control => {
+            if std::text::string::equals_text(target.as_str(), "break") { return InstructionKind::Break; }
+            if std::text::string::equals_text(target.as_str(), "continue") { return InstructionKind::Continue; }
+            return InstructionKind::Jump;
+        },
+        _ => { return InstructionKind::Control; }
+    }
+}
+
+fn emit_else_region(statement: &LoweredStatement, function: &LoweredFunction, lowered: &LoweringResult, output: &mut String, instructions: &mut Vec<Instruction>, emitted_values: &mut Vec<ValueId>, loop_stack: &mut Vec<BlockId>, statement_index: Size) -> () {
+    let block = instructions.len() as BlockId;
+    instructions.push(new Instruction { kind: InstructionKind::ElseBlockStart, function_id: function.id, function: String::from(function.name.as_str()), block_id: block, statement_index: statement_index, expression_ids: Vec::new::<ValueId>(), expression_index: 0, result: None, result_type: SemanticType::Unit, detail: String::new() });
+    let mut child_index: i64 = 0;
+    while child_index < statement.children.len() as i64 { emit_statement(statement.children.get_ref(child_index), function, lowered, output, instructions, emitted_values, loop_stack, child_index as Size); child_index += 1; }
+    instructions.push(new Instruction { kind: InstructionKind::BlockEnd, function_id: function.id, function: String::from(function.name.as_str()), block_id: block, statement_index: statement_index, expression_ids: Vec::new::<ValueId>(), expression_index: 0, result: None, result_type: SemanticType::Unit, detail: String::from("else") });
+    return;
+}
+
+pub class Instruction {
+    pub kind: InstructionKind,
+    pub function_id: FunctionId,
+    pub function: String,
+    pub block_id: BlockId,
+    pub statement_index: Size,
+    pub expression_ids: Vec<ValueId>,
+    pub expression_index: ValueId,
+    pub result: Option<ValueId>,
+    pub result_type: SemanticType,
+    pub detail: String
+}
+
+pub class FunctionSymbol {
+    pub id: FunctionId,
+    pub name: String,
+    pub parameter_count: Size,
+    pub parameter_types: Vec<SemanticType>,
+    pub return_type: SemanticType
+}
+
+pub class Label {
+    pub id: LabelId,
+    pub name: String,
+    pub block_id: BlockId,
+    pub instruction_index: Size
+}
+
+pub class ControlTarget {
+    pub instruction_index: Size,
+    pub target_id: LabelId,
+    pub target_block: BlockId,
+    pub target_label: String
+}
+
+pub class LocalSymbol {
+    pub function_id: FunctionId,
+    pub id: LocalId,
+    pub name: String,
+    pub ty: SemanticType,
+    pub mutable: bool,
+    pub initialized: bool
+}
+
+pub class CodegenDiagnostic {
+    pub message: String,
+    pub span: Span
+}
+
+impl CodegenDiagnostic {
+    pub static fn unknown(message: String) -> CodegenDiagnostic {
+        return new CodegenDiagnostic { message: message, span: Span::unknown() };
+    }
+}
+
+fn codegen_error(message: String, span: &Span) -> CodegenDiagnostic {
+    return new CodegenDiagnostic {
+        message: message,
+        span: new Span {
+            start_offset: span.start_offset,
+            end_offset: span.end_offset,
+            start_line: span.start_line,
+            start_column: span.start_column,
+            end_line: span.end_line,
+            end_column: span.end_column
+        }
+    };
+}
+
+
+impl Display for Instruction {
+    fn to_string(self: &Self) -> str {
+        return self.kind.to_string();
+    }
+}
+
+impl Instruction {
+    pub fn render(self: &Self) -> String {
+        match self.result {
+            Some(value) => { return format!("fn={} block={} {} {} expr={} result={} type={} operands={}", self.function_id, self.block_id, self.kind.to_string(), self.detail.as_str(), self.expression_index, value, self.result_type.to_string(), self.expression_ids.len()); },
+            None => { return format!("fn={} block={} {} {} expr={} result=none type={} operands={}", self.function_id, self.block_id, self.kind.to_string(), self.detail.as_str(), self.expression_index, self.result_type.to_string(), self.expression_ids.len()); }
+        }
+    }
+}
+
+pub class CodegenResult {
+    pub output: String,
+    pub function_count: Size,
+    pub instructions: Vec<Instruction>,
+    pub function_symbols: Vec<FunctionSymbol>,
+    pub labels: Vec<Label>,
+    pub control_targets: Vec<ControlTarget>,
+    pub locals: Vec<LocalSymbol>,
+    pub valid: bool,
+    pub errors: Vec<CodegenDiagnostic>
+}
+
+impl CodegenResult {
+    pub fn render_labels(self: &Self) -> String {
+        let mut rendered = String::new();
+        let mut index: i64 = 0;
+        while index < self.labels.len() as i64 {
+            let label = self.labels.get_ref(index);
+            rendered.append(format!("label {} id={} block={} instruction={}\n", label.name.as_str(), label.id, label.block_id, label.instruction_index).as_str());
+            index += 1;
+        }
+        return rendered;
+    }
+
+    pub fn render_locals(self: &Self) -> String {
+        let mut rendered = String::new();
+        let mut index: i64 = 0;
+        while index < self.locals.len() as i64 {
+            let local = self.locals.get_ref(index);
+            rendered.append(format!("local {} fn={} name={} type={} initialized={}\n", local.id, local.function_id, local.name.as_str(), local.ty.to_string(), local.initialized).as_str());
+            index += 1;
+        }
+        return rendered;
+    }
+}
+
+fn collect_labels(instructions: &Vec<Instruction>) -> Vec<Label> {
+    let mut labels = Vec::new::<Label>();
+    let mut index: i64 = 0;
+    while index < instructions.len() as i64 {
+        let instruction = instructions.get_ref(index);
+        match instruction.kind {
+            InstructionKind::BlockStart => { labels.push(new Label { id: labels.len() as LabelId, name: format!("block_{}", instruction.block_id), block_id: instruction.block_id, instruction_index: index as Size }); },
+            InstructionKind::ElseBlockStart => { labels.push(new Label { id: labels.len() as LabelId, name: format!("block_{}", instruction.block_id), block_id: instruction.block_id, instruction_index: index as Size }); },
+            InstructionKind::BlockEnd => { labels.push(new Label { id: labels.len() as LabelId, name: format!("end_block_{}", instruction.block_id), block_id: instruction.block_id, instruction_index: index as Size }); },
+            InstructionKind::LoopStart => { labels.push(new Label { id: labels.len() as LabelId, name: format!("loop_{}", instruction.block_id), block_id: instruction.block_id, instruction_index: index as Size }); },
+            _ => {}
+        }
+        index += 1;
+    }
+    return labels;
+}
+
+fn label_id(labels: &Vec<Label>, name: str) -> Option<LabelId> {
+    let mut index: i64 = 0;
+    while index < labels.len() as i64 {
+        let label = labels.get_ref(index);
+        if std::text::string::equals_text(label.name.as_str(), name) { return Some(label.id); }
+        index += 1;
+    }
+    return None;
+}
+
+fn control_target_name(kind: &InstructionKind, block_id: BlockId) -> String {
+    match kind {
+        InstructionKind::Jump => { return format!("end_block_{}", block_id); },
+        InstructionKind::Break => { return format!("end_block_{}", block_id); },
+        InstructionKind::Continue => { return format!("loop_{}", block_id); },
+        _ => { return String::new(); }
+    }
+}
+
+fn branch_target_name(instructions: &Vec<Instruction>, branch_index: Size) -> String {
+    let branch = instructions.get_ref(branch_index as i64);
+    let mut index = branch_index + 1;
+    while index < instructions.len() {
+        let candidate = instructions.get_ref(index as i64);
+        match candidate.kind {
+            InstructionKind::ElseBlockStart => { return format!("block_{}", candidate.block_id); },
+            InstructionKind::BlockEnd => {
+                if candidate.block_id == branch.block_id { return format!("end_block_{}", branch.block_id); }
+            },
+            _ => {}
+        }
+        index += 1;
+    }
+    return String::new();
+}
+
+fn resolve_control_targets(instructions: &Vec<Instruction>, labels: &Vec<Label>, errors: &mut Vec<CodegenDiagnostic>) -> Vec<ControlTarget> {
+    let mut targets = Vec::new::<ControlTarget>();
+    let mut index: i64 = 0;
+    while index < instructions.len() as i64 {
+        let instruction = instructions.get_ref(index);
+        let target_name = match instruction.kind {
+            InstructionKind::BranchIf => { branch_target_name(instructions, index as Size) },
+            _ => { control_target_name(&instruction.kind, instruction.block_id) }
+        };
+        if !target_name.is_empty() {
+            match label_id(labels, target_name.as_str()) {
+                Some(target_id) => {
+                    targets.push(new ControlTarget { instruction_index: index as Size, target_id: target_id, target_block: instruction.block_id, target_label: target_name });
+                },
+                None => {
+                    let unknown_span = Span::unknown();
+                    errors.push(codegen_error(format!("unresolved control target {}", target_name.as_str()), &unknown_span));
+                }
+            }
+        }
+        index += 1;
+    }
+    return targets;
+}
+
+fn collect_locals(instructions: &Vec<Instruction>) -> Vec<LocalSymbol> {
+    let mut locals = Vec::new::<LocalSymbol>();
+    let mut index: i64 = 0;
+    while index < instructions.len() as i64 {
+        let instruction = instructions.get_ref(index);
+        match instruction.kind {
+            InstructionKind::Binding => {
+                let mut local_id: LocalId = 0;
+                let mut prior_index: i64 = 0;
+                while prior_index < index {
+                    let prior = instructions.get_ref(prior_index);
+                    match prior.kind {
+                        InstructionKind::Binding => {
+                            if prior.function_id == instruction.function_id { local_id += 1; }
+                        },
+                        _ => {}
+                    }
+                    prior_index += 1;
+                }
+                locals.push(new LocalSymbol { function_id: instruction.function_id, id: local_id, name: String::from(instruction.detail.as_str()), ty: SemanticType::Unknown, mutable: false, initialized: true });
+            },
+            _ => {}
+        }
+        index += 1;
+    }
+    return locals;
+}
+
+impl Display for CodegenResult {
+    fn to_string(self: &Self) -> str {
+        return self.output.as_str();
+    }
+}
+
+impl CodegenResult {
+    pub fn is_empty(self: &Self) -> bool {
+        return self.output.is_empty();
+    }
+}
+
+fn instruction_kind(statement: &LoweredStatementKind) -> InstructionKind {
+    match statement {
+        LoweredStatementKind::Binding => { return InstructionKind::Binding; },
+        LoweredStatementKind::Assignment => { return InstructionKind::Store; },
+        LoweredStatementKind::Return => { return InstructionKind::Return; },
+        LoweredStatementKind::Branch => { return InstructionKind::Branch; },
+        LoweredStatementKind::ElseBranch => { return InstructionKind::ElseBlockStart; },
+        LoweredStatementKind::Loop => { return InstructionKind::Loop; },
+        LoweredStatementKind::Iteration => { return InstructionKind::Iteration; },
+        LoweredStatementKind::Control => { return InstructionKind::Control; },
+        LoweredStatementKind::Expression => { return InstructionKind::Expression; },
+        LoweredStatementKind::Defer => { return InstructionKind::Defer; },
+        LoweredStatementKind::Unsafe => { return InstructionKind::Unsafe; },
+        LoweredStatementKind::Match => { return InstructionKind::Match; }
+    }
+}
+
+fn expression_instruction_kind(expression: &LoweredExpressionKind) -> InstructionKind {
+    match expression {
+        LoweredExpressionKind::Literal => { return InstructionKind::Const; },
+        LoweredExpressionKind::Variable => { return InstructionKind::Load; },
+        LoweredExpressionKind::Unary => { return InstructionKind::Unary; },
+        LoweredExpressionKind::Binary => { return InstructionKind::Binary; },
+        LoweredExpressionKind::Call => { return InstructionKind::Call; },
+        LoweredExpressionKind::CallIndirect => { return InstructionKind::CallIndirect; },
+        LoweredExpressionKind::Aggregate => { return InstructionKind::Aggregate; },
+        LoweredExpressionKind::Access => { return InstructionKind::Access; },
+        LoweredExpressionKind::Field => { return InstructionKind::FieldLoad; },
+        LoweredExpressionKind::Index => { return InstructionKind::IndexLoad; },
+        LoweredExpressionKind::Control => { return InstructionKind::ControlValue; },
+        LoweredExpressionKind::Cast => { return InstructionKind::Cast; },
+        LoweredExpressionKind::Macro => { return InstructionKind::Macro; }
+    }
+}
+
+fn copy_expression_ids(source: &Vec<ValueId>) -> Vec<ValueId> {
+    let mut result = Vec::new::<ValueId>();
+    let mut index: i64 = 0;
+    while index < source.len() as i64 {
+        result.push(source.get(index));
+        index += 1;
+    }
+    return result;
+}
+
+fn copy_type(value: &SemanticType) -> SemanticType {
+    match value {
+        SemanticType::Integer => { return SemanticType::Integer; },
+        SemanticType::Float => { return SemanticType::Float; },
+        SemanticType::Boolean => { return SemanticType::Boolean; },
+        SemanticType::Text => { return SemanticType::Text; },
+        SemanticType::Unit => { return SemanticType::Unit; },
+        SemanticType::Array => { return SemanticType::Array; },
+        SemanticType::Reference => { return SemanticType::Reference; },
+        SemanticType::Pointer => { return SemanticType::Pointer; },
+        SemanticType::Function => { return SemanticType::Function; },
+        _ => { return SemanticType::Unknown; }
+    }
+}
+
+
+fn make_function_symbol(function: &LoweredFunction) -> FunctionSymbol {
+    let mut parameter_types = Vec::new::<SemanticType>();
+    let mut index: i64 = 0;
+    while index < function.parameter_types.len() as i64 {
+        parameter_types.push(copy_type(function.parameter_types.get_ref(index)));
+        index += 1;
+    }
+    return new FunctionSymbol {
+        id: function.id,
+        name: String::from(function.name.as_str()),
+        parameter_count: function.parameter_count,
+        parameter_types: parameter_types,
+        return_type: copy_type(&function.return_type)
+    };
+}
+
+fn contains_value(values: &Vec<ValueId>, value: ValueId) -> bool {
+    let mut index: i64 = 0;
+    while index < values.len() as i64 {
+        if values.get(index) == value { return true; }
+        index += 1;
+    }
+    return false;
+}
+
+fn validate_function(function: &LoweredFunction, lowered: &LoweringResult, errors: &mut Vec<CodegenDiagnostic>) -> bool {
+    let mut valid = true;
+    let mut position: i64 = 0;
+    while position < function.expression_ids.len() as i64 {
+        let expression_id = function.expression_ids.get(position);
+        if expression_id >= lowered.expressions.len() {
+            errors.push(codegen_error(format!("function {} references missing expression {}", function.name.as_str(), expression_id), &function.source_span));
+            valid = false;
+        } else {
+            let expression = lowered.expressions.get_ref(expression_id as i64);
+            let mut operand_index: i64 = 0;
+            while operand_index < expression.operands.len() as i64 {
+                let operand = expression.operands.get(operand_index);
+                if !contains_value(&function.expression_ids, operand) || operand >= expression_id {
+                    errors.push(codegen_error(format!("function {} has invalid dependency {} for expression {}", function.name.as_str(), operand, expression_id), &function.source_span));
+                    valid = false;
+                }
+                operand_index += 1;
+            }
+        }
+        position += 1;
+    }
+    let mut statement_index: i64 = 0;
+    while statement_index < function.body.len() as i64 {
+        let statement = function.body.get_ref(statement_index);
+        let mut expression_index: i64 = 0;
+        while expression_index < statement.expression_ids.len() as i64 {
+            let expression_id = statement.expression_ids.get(expression_index);
+            if !contains_value(&function.expression_ids, expression_id) {
+                errors.push(codegen_error(format!("function {} statement {} references expression outside function", function.name.as_str(), statement_index), &function.source_span));
+                valid = false;
+            }
+            expression_index += 1;
+        }
+        statement_index += 1;
+    }
+    return valid;
+}
+
+// Expressions are emitted at the point where their owning statement executes.
+// Keeping this order is required for bindings: a later `load` must observe the
+// preceding `bind`, rather than a function-wide prelude of expression code.
+fn emit_expression_tree(expression_id: ValueId, function: &LoweredFunction, lowered: &LoweringResult, output: &mut String, instructions: &mut Vec<Instruction>, emitted_values: &mut Vec<ValueId>) -> () {
+    if contains_value(emitted_values, expression_id) { return; }
+    if expression_id >= lowered.expressions.len() { return; }
+    let expression = lowered.expressions.get_ref(expression_id as i64);
+    let mut operand_index: i64 = 0;
+    while operand_index < expression.operands.len() as i64 {
+        emit_expression_tree(expression.operands.get(operand_index), function, lowered, output, instructions, emitted_values);
+        operand_index += 1;
+    }
+    let instruction = new Instruction { kind: expression_instruction_kind(&expression.kind), function_id: function.id, function: String::from(function.name.as_str()), block_id: 0, statement_index: 0, expression_ids: copy_expression_ids(&expression.operands), expression_index: expression_id, result: Some(expression_id), result_type: expression.semantic_type.duplicate(), detail: String::from(expression.detail.as_str()) };
+    output.append(format!("  expr {}\n", instruction.render().as_str()).as_str());
+    instructions.push(instruction);
+    emitted_values.push(expression_id);
+    return;
+}
+
+fn emit_statement(statement: &LoweredStatement, function: &LoweredFunction, lowered: &LoweringResult, output: &mut String, instructions: &mut Vec<Instruction>, emitted_values: &mut Vec<ValueId>, loop_stack: &mut Vec<BlockId>, statement_index: Size) -> () {
+    let mut expression_index: i64 = 0;
+    while expression_index < statement.expression_ids.len() as i64 {
+        emit_expression_tree(statement.expression_ids.get(expression_index), function, lowered, output, instructions, emitted_values);
+        expression_index += 1;
+    }
+    match statement.kind {
+        LoweredStatementKind::Branch => {
+            let block = instructions.len() as BlockId;
+            instructions.push(new Instruction { kind: InstructionKind::BlockStart, function_id: function.id, function: String::from(function.name.as_str()), block_id: block, statement_index: statement_index, expression_ids: Vec::new::<ValueId>(), expression_index: 0, result: None, result_type: SemanticType::Unit, detail: String::new() });
+            instructions.push(new Instruction { kind: InstructionKind::BranchIf, function_id: function.id, function: String::from(function.name.as_str()), block_id: block, statement_index: statement_index, expression_ids: copy_expression_ids(&statement.expression_ids), expression_index: 0, result: None, result_type: SemanticType::Unit, detail: String::new() });
+            let mut child_index: i64 = 0;
+            while child_index < statement.children.len() as i64 {
+                let child = statement.children.get_ref(child_index);
+                match child.kind {
+                    LoweredStatementKind::ElseBranch => {
+                        instructions.push(new Instruction { kind: InstructionKind::Jump, function_id: function.id, function: String::from(function.name.as_str()), block_id: block, statement_index: statement_index, expression_ids: Vec::new::<ValueId>(), expression_index: 0, result: None, result_type: SemanticType::Unit, detail: String::from("end_if") });
+                        emit_else_region(child, function, lowered, output, instructions, emitted_values, loop_stack, child_index as Size);
+                    },
+                    _ => { emit_statement(child, function, lowered, output, instructions, emitted_values, loop_stack, child_index as Size); }
+                }
+                child_index += 1;
+            }
+            instructions.push(new Instruction { kind: InstructionKind::BlockEnd, function_id: function.id, function: String::from(function.name.as_str()), block_id: block, statement_index: statement_index, expression_ids: Vec::new::<ValueId>(), expression_index: 0, result: None, result_type: SemanticType::Unit, detail: String::new() });
+        },
+        LoweredStatementKind::Loop => {
+            let block = instructions.len() as BlockId;
+            instructions.push(new Instruction { kind: InstructionKind::BlockStart, function_id: function.id, function: String::from(function.name.as_str()), block_id: block, statement_index: statement_index, expression_ids: Vec::new::<ValueId>(), expression_index: 0, result: None, result_type: SemanticType::Unit, detail: String::new() });
+            instructions.push(new Instruction { kind: control_instruction(&statement.kind, &statement.assignment_target), function_id: function.id, function: String::from(function.name.as_str()), block_id: block, statement_index: statement_index, expression_ids: copy_expression_ids(&statement.expression_ids), expression_index: 0, result: None, result_type: SemanticType::Unit, detail: String::new() });
+            loop_stack.push(block);
+            let mut child_index: i64 = 0;
+            while child_index < statement.children.len() as i64 { emit_statement(statement.children.get_ref(child_index), function, lowered, output, instructions, emitted_values, loop_stack, child_index as Size); child_index += 1; }
+            loop_stack.pop();
+            instructions.push(new Instruction { kind: InstructionKind::BlockEnd, function_id: function.id, function: String::from(function.name.as_str()), block_id: block, statement_index: statement_index, expression_ids: Vec::new::<ValueId>(), expression_index: 0, result: None, result_type: SemanticType::Unit, detail: String::new() });
+        },
+        LoweredStatementKind::Iteration => {
+            let block = instructions.len() as BlockId;
+            instructions.push(new Instruction { kind: InstructionKind::BlockStart, function_id: function.id, function: String::from(function.name.as_str()), block_id: block, statement_index: statement_index, expression_ids: Vec::new::<ValueId>(), expression_index: 0, result: None, result_type: SemanticType::Unit, detail: String::new() });
+            instructions.push(new Instruction { kind: InstructionKind::LoopStart, function_id: function.id, function: String::from(function.name.as_str()), block_id: block, statement_index: statement_index, expression_ids: copy_expression_ids(&statement.expression_ids), expression_index: 0, result: None, result_type: SemanticType::Unit, detail: String::new() });
+            loop_stack.push(block);
+            let mut child_index: i64 = 0;
+            while child_index < statement.children.len() as i64 { emit_statement(statement.children.get_ref(child_index), function, lowered, output, instructions, emitted_values, loop_stack, child_index as Size); child_index += 1; }
+            loop_stack.pop();
+            instructions.push(new Instruction { kind: InstructionKind::BlockEnd, function_id: function.id, function: String::from(function.name.as_str()), block_id: block, statement_index: statement_index, expression_ids: Vec::new::<ValueId>(), expression_index: 0, result: None, result_type: SemanticType::Unit, detail: String::new() });
+        },
+        LoweredStatementKind::Control => {
+            let target = if loop_stack.len() > 0 { loop_stack.get((loop_stack.len() - 1) as i64) } else { 0 as BlockId };
+            instructions.push(new Instruction { kind: control_instruction(&statement.kind, &statement.assignment_target), function_id: function.id, function: String::from(function.name.as_str()), block_id: target, statement_index: statement_index, expression_ids: Vec::new::<ValueId>(), expression_index: 0, result: None, result_type: SemanticType::Unit, detail: String::from(statement.assignment_target.as_str()) });
+        },
+        _ => {
+            let current_block = if loop_stack.len() > 0 { loop_stack.get((loop_stack.len() - 1) as i64) } else { 0 as BlockId };
+            instructions.push(new Instruction { kind: instruction_kind(&statement.kind), function_id: function.id, function: String::from(function.name.as_str()), block_id: current_block, statement_index: statement_index, expression_ids: copy_expression_ids(&statement.expression_ids), expression_index: 0, result: None, result_type: SemanticType::Unit, detail: String::from(statement.assignment_target.as_str()) });
+        }
+    }
+    return;
+}
+
+fn emit_function(function: &LoweredFunction, lowered: &LoweringResult, output: &mut String, instructions: &mut Vec<Instruction>) -> () {
+    let header = format!("fn {}({} params, {} statements)\n", function.name.as_str(), function.parameter_count, function.statement_count);
+    output.append(header.as_str());
+    instructions.push(new Instruction { kind: InstructionKind::BeginFunction, function_id: function.id, function: String::from(function.name.as_str()), block_id: 0, statement_index: 0, expression_ids: Vec::new::<ValueId>(), expression_index: 0, result: None, result_type: SemanticType::Unit, detail: String::new() });
+    let mut index: i64 = 0;
+    let mut loop_stack = Vec::new::<BlockId>();
+    let mut emitted_values = Vec::new::<ValueId>();
+    while index < function.body.len() as i64 {
+        let statement = function.body.get_ref(index);
+        let line = format!("  {} ({} operands)\n", statement.to_string(), statement.expression_ids.len());
+        output.append(line.as_str());
+        emit_statement(statement, function, lowered, output, instructions, &mut emitted_values, &mut loop_stack, index as Size);
+        index += 1;
+    }
+    instructions.push(new Instruction { kind: InstructionKind::EndFunction, function_id: function.id, function: String::from(function.name.as_str()), block_id: 0, statement_index: function.body.len(), expression_ids: Vec::new::<ValueId>(), expression_index: 0, result: None, result_type: SemanticType::Unit, detail: String::new() });
+    return;
+}
+
+pub fn emit(lowered: &LoweringResult) -> CodegenResult {
+    let mut output = String::new();
+    let mut instructions = Vec::new::<Instruction>();
+    let mut function_symbols = Vec::new::<FunctionSymbol>();
+    let mut errors = Vec::new::<CodegenDiagnostic>();
+    let mut valid = true;
+    let mut index: i64 = 0;
+    while index < lowered.functions.len() as i64 {
+        function_symbols.push(make_function_symbol(lowered.functions.get_ref(index)));
+        if !validate_function(lowered.functions.get_ref(index), lowered, &mut errors) { valid = false; }
+        emit_function(lowered.functions.get_ref(index), lowered, &mut output, &mut instructions);
+        index += 1;
+    }
+    let labels = collect_labels(&instructions);
+    let control_targets = resolve_control_targets(&instructions, &labels, &mut errors);
+    let locals = collect_locals(&instructions);
+    if control_targets.len() == 0 {
+        let mut instruction_index: i64 = 0;
+        while instruction_index < instructions.len() as i64 {
+            let kind = instructions.get_ref(instruction_index).kind;
+            match kind {
+                InstructionKind::Jump => { valid = false; },
+                InstructionKind::Break => { valid = false; },
+                InstructionKind::Continue => { valid = false; },
+                _ => {}
+            }
+            instruction_index += 1;
+        }
+    }
+    if errors.len() > 0 { valid = false; }
+    return new CodegenResult { output: output, function_count: lowered.function_count(), instructions: instructions, function_symbols: function_symbols, labels: labels, control_targets: control_targets, locals: locals, valid: valid, errors: errors };
+}

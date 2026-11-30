@@ -98,16 +98,21 @@ impl Binder {
                     for method in &block.methods {
                         let name = qualified(namespace, &method.name);
                         check_signature(&name, &method.params, method.variadic)?;
-                        let signature=Signature {
+                        let signature = Signature {
                             parameters: method.params.clone(),
                             variadic: method.variadic,
                         };
-                        if method.attributes.iter().any(|attribute|attribute.name=="static") {
-                            let type_name=match &block.target {
-                                ast::TypeRef::Named(name)|ast::TypeRef::Applied(name,_)=>name,
-                                _=>return Err("static method owner must be a named type".into()),
+                        if method
+                            .attributes
+                            .iter()
+                            .any(|attribute| attribute.name == "static")
+                        {
+                            let type_name = match &block.target {
+                                ast::TypeRef::Named(name) | ast::TypeRef::Applied(name, _) => name,
+                                _ => return Err("static method owner must be a named type".into()),
                             };
-                            let path=qualified(namespace,&format!("{type_name}::{}",method.name));
+                            let path =
+                                qualified(namespace, &format!("{type_name}::{}", method.name));
                             self.functions.entry(path).or_default().push(signature);
                         } else {
                             self.methods.entry(name).or_default().push(signature);
@@ -126,9 +131,9 @@ impl Binder {
                         ));
                     }
                     self.functions.entry(name).or_default().push(Signature {
-                            parameters: external.params.clone(),
-                            variadic: external.c_variadic,
-                        });
+                        parameters: external.params.clone(),
+                        variadic: external.c_variadic,
+                    });
                 }
                 Item::Trait(definition) => {
                     for method in &definition.methods {
@@ -294,12 +299,16 @@ impl Binder {
 
     fn expression(&self, expression: &mut Expr, namespace: &str) -> Result<(), String> {
         match expression {
-            Expr::If { condition, then_body, else_body } => {
-                self.expression(condition,namespace)?;
-                self.statements(then_body,namespace)?;
-                self.statements(else_body,namespace)?;
+            Expr::If {
+                condition,
+                then_body,
+                else_body,
+            } => {
+                self.expression(condition, namespace)?;
+                self.statements(then_body, namespace)?;
+                self.statements(else_body, namespace)?;
             }
-            Expr::Block(body) => self.statements(body,namespace)?,
+            Expr::Block(body) => self.statements(body, namespace)?,
             Expr::Call(name, values) => {
                 if name == NAMED_MARKER {
                     return Err("named argument can only appear in a function call".into());
@@ -353,7 +362,12 @@ impl Binder {
                     .iter()
                     .filter(|(qualified_name, _)| qualified_name.rsplit("::").next() == Some(name))
                     .flat_map(|(_, signatures)| signatures.iter())
-                    .filter(|signature|signature.parameters.first().is_some_and(|p|p.name=="self"))
+                    .filter(|signature| {
+                        signature
+                            .parameters
+                            .first()
+                            .is_some_and(|p| p.name == "self")
+                    })
                     .collect::<Vec<_>>();
                 if has_named {
                     // Preserve the existing namespace preference for named
@@ -429,6 +443,11 @@ impl Binder {
                 self.expression(left, namespace)?;
                 self.expression(right, namespace)?;
             }
+            Expr::Slice { value, start, end } => {
+                self.expression(value, namespace)?;
+                self.expression(start, namespace)?;
+                self.expression(end, namespace)?;
+            }
             _ => {}
         }
         Ok(())
@@ -447,7 +466,8 @@ impl Binder {
                 | Stmt::FieldSet { value, .. }
                 | Stmt::DerefSet { value, .. }
                 | Stmt::CompoundSet { value, .. }
-                | Stmt::Expr(value) | Stmt::Tail(value)
+                | Stmt::Expr(value)
+                | Stmt::Tail(value)
                 | Stmt::Return(Some(value)) => self.expression(value, namespace)?,
                 Stmt::If {
                     condition,

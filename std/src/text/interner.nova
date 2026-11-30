@@ -1,0 +1,35 @@
+use std::collections::hash_map::HashMap;
+use std::collections::vec::Vec;
+use std::core::option::Option;
+use std::core::types::Size;
+use std::text::string::String;
+
+pub struct InternId { pub index: Size }
+pub class StringInterner { ids: HashMap<String,Size>, values: Vec<String> }
+impl StringInterner {
+    static fn new() -> Self {
+        return new StringInterner { ids: HashMap::new::<String,Size>(), values: Vec::new::<String>() };
+    }
+    fn len(self: &StringInterner) -> Size { return self.values.len(); }
+    fn intern(self: &mut StringInterner, text: str) -> InternId {
+        let key = String::from(text);
+        match self.ids.get(&key) {
+            Some(index) => { return new InternId { index: index }; }
+            None => {}
+        }
+        let index = self.values.len();
+        self.values.push(key.clone());
+        self.ids.insert(key, index);
+        return new InternId { index: index };
+    }
+    fn resolve(self: &StringInterner, id: InternId) -> &String { return self.values.get_ref(id.index as i64); }
+}
+
+pub class InternPool<T> { values: Vec<T> }
+impl<T> InternPool<T> {
+    static fn new() -> Self { return new InternPool<T> { values: Vec::new::<T>() }; }
+    fn intern(self: &mut InternPool<T>, value: T) -> Size {
+        let id = self.values.len(); self.values.push(value); return id;
+    }
+    fn resolve(self: &InternPool<T>, id: Size) -> &T { return self.values.get_ref(id as i64); }
+}

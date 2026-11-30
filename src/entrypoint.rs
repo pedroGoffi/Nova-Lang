@@ -120,6 +120,80 @@ fn global_main(items: &[Item]) -> bool {
     })
 }
 
+/// Turn the ergonomic `fn main(args: Args) -> i32` into the platform C ABI.
+/// The user function is kept as a normal Nova function and a tiny generated
+/// wrapper owns the only native `argc/argv` boundary.
+pub fn generate_args_entry(program: &ast::Program) -> Result<ast::Program, String> {
+    let index = program.items.iter().position(|item| match item {
+        Item::Function(f) => f.name == "main",
+        Item::Public(inner) => matches!(inner.as_ref(), Item::Function(f) if f.name == "main"),
+        _ => false,
+    });
+    let Some(index) = index else {
+        return Ok(program.clone());
+    };
+    let mut result = program.clone();
+    let function = match &mut result.items[index] {
+        Item::Function(f) => f,
+        Item::Public(inner) => match inner.as_mut() {
+            Item::Function(f) => f,
+            _ => unreachable!(),
+        },
+        _ => unreachable!(),
+    };
+    let args_type = function.params.first().is_some_and(|param| {
+        param.name == "args"
+            || matches!(&param.ty, TypeRef::Named(name) if name == "Args" || name == "std::core::prelude::Args" || name == "std::core::args::Args" || name.ends_with("::Args"))
+    });
+    if function.params.len() != 1 || !args_type {
+        return Ok(result);
+    }
+    function.name = "__nova_user_main".into();
+    let args = Expr::StructInit(
+        "std::core::args::Args".into(),
+        vec![
+            ("argc".into(), Expr::Var("argc".into())),
+            ("argv".into(), Expr::Var("argv".into())),
+        ],
+    );
+    result.items.push(Item::Function(ast::Function {
+        mode: ast::FunctionMode::Normal,
+        name: "main".into(),
+        generics: vec![],
+        concept_bounds: vec![],
+        params: vec![
+            ast::Param {
+                name: "argc".into(),
+                ty: TypeRef::Named("i32".into()),
+                default: None,
+                attributes: vec![],
+            },
+            ast::Param {
+                name: "argv".into(),
+                ty: TypeRef::Pointer {
+                    mutable: false,
+                    inner: Box::new(TypeRef::Pointer {
+                        mutable: false,
+                        inner: Box::new(TypeRef::Named("u8".into())),
+                    }),
+                },
+                default: None,
+                attributes: vec![],
+            },
+        ],
+        variadic: false,
+        result: TypeRef::Named("i32".into()),
+        body: vec![Stmt::Return(Some(Expr::Call(
+            "__nova_user_main".into(),
+            vec![args],
+        )))],
+        is_virtual: false,
+        is_override: false,
+        attributes: vec![],
+    }));
+    Ok(result)
+}
+
 /// Build the platform ABI bridge for the method explicitly selected in Nova.toml.
 /// Package loading calls this on the linked root package; ordinary .nova files
 /// and dependencies never get an entry point inferred from a static method.

@@ -1,0 +1,23 @@
+pub enum Command {
+    HELP,
+    NEW, INIT, ADD, TREE,
+    PACKAGE_BUILD,
+    CHECK, BUILD, RUN, EMIT_LLVM,
+    DUMP_AST, DUMP_HIR, DUMP_MIR,
+    BOOTSTRAP_SELFHOST, PARSE_SELFHOST, RUN_SELFHOST, PARSE_RUST,
+    FMT, TEST, BENCH, CLEAN, LINT,
+    LSP_PROBE, LSP_SOURCES, DOCTOR, DOC,
+    META, META_INSPECT, META_EXPAND, META_VERIFY
+}
+
+pub class Invocation {
+    pub command: Command,
+    pub path: str,
+    pub value: str
+}
+
+impl Invocation {
+    pub static fn new(command: Command, path: str, value: str) -> Invocation {
+        return new Invocation { command: command, path: path, value: value };
+    }
+}

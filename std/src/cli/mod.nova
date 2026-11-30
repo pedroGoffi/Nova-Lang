@@ -1,7 +1,242 @@
-pub class Argument { name: str, value: str }
+use std::core;
+use std::core::args::Args;
+use std::core::types::Size;
+use std::collections::vec::Vec;
+use std::text::string::String;
 
-impl Argument {
-    static fn new(name: str, value: str) -> Self { return new Argument { name: name, value: value }; }
-    fn name(self: &Argument) -> str { return self.name; }
-    fn value(self: &Argument) -> str { return self.value; }
+
+pub class FlagSpec {
+    name: str,
+    short_name: str,
+    usage_text: str,
+    default_value: bool,
+    value: bool,
+    takes_value: bool,
+    text_value: str
+}
+
+pub class ArgParser {
+    args: Args,
+    flags: Vec<FlagSpec>,
+    parsed: bool
+}
+
+impl Args {
+    // Consumes the process arguments and starts a CLI parser.
+    pub fn parser(self: Args) -> ArgParser {
+        return ArgParser::new(self);
+    }
+}
+
+impl ArgParser {
+    pub static fn new(args: Args) -> Self {
+        return new ArgParser { args: args, flags: Vec::new::<FlagSpec>(), parsed: false };
+    }
+
+    // Generic only at the API boundary, so call sites can say flag::<bool>.
+    // The parser stores the runtime boolean representation directly.
+    pub fn flag<T>(self: &mut ArgParser, name: str, short_name: str, usage: str, default_value: bool) -> () {
+        let mut default_text: str = "false";
+        if default_value { default_text = "true"; }
+        self.flags.push(new FlagSpec {
+            name: name,
+            short_name: short_name,
+            usage_text: usage,
+            default_value: default_value,
+            value: default_value,
+            takes_value: false,
+            text_value: default_text
+        });
+        return;
+    }
+
+    // Registers an option that consumes a value. Both --name=value and
+    // --name value are accepted; a one-letter short name also accepts -Lx and
+    // -L x, which is convenient for compiler-style search paths.
+    pub fn option<T>(self: &mut ArgParser, name: str, short_name: str, usage: str, default_value: str) -> () {
+        self.flags.push(new FlagSpec {
+            name: name,
+            short_name: short_name,
+            usage_text: usage,
+            default_value: false,
+            value: false,
+            takes_value: true,
+            text_value: default_value
+        });
+        return;
+    }
+
+    pub fn parse(self: &mut ArgParser) -> bool {
+        let mut index: i32 = 0;
+        while index < self.flags.len() as i32 {
+            let item: &mut FlagSpec = self.flags.get_mut(index as i64);
+            item.value = item.default_value;
+            index += 1;
+        }
+        index = 1;
+        while index < self.args.count() {
+            let token: str = self.args.at(index);
+            if self.apply_token(token, &mut index) { return false; }
+            index += 1;
+        }
+        self.parsed = true;
+        return true;
+    }
+
+    pub fn get_flag(self: &ArgParser, name: str) -> bool {
+        let index: i64 = self.find(name);
+        if index < 0 { return false; }
+        return self.flags.get(index).value;
+    }
+
+    pub fn get(self: &ArgParser, name: str) -> str {
+        let index: i64 = self.find(name);
+        if index < 0 { return ""; }
+        return self.flags.get(index).text_value;
+    }
+
+    pub fn get_string(self: &ArgParser, name: str) -> String {
+        return String::from(self.get(name));
+    }
+
+    pub fn get_bool(self: &ArgParser, name: str) -> bool {
+        let value: str = self.get(name);
+        return std::text::string::equals_text(value, "true")
+            || std::text::string::equals_text(value, "1")
+            || std::text::string::equals_text(value, "yes");
+    }
+
+    pub fn usage(self: &ArgParser, name: str) -> str {
+        let index: i64 = self.find(name);
+        if index < 0 { return ""; }
+        return self.flags.get(index).usage_text;
+    }
+
+    fn find(self: &ArgParser, name: str) -> i64 {
+        let mut index: i64 = 0;
+        while index < self.flags.len() as i64 {
+            if same(self.flags.get(index).name, name) { return index; }
+            index += 1;
+        }
+        return -1;
+    }
+
+    fn apply_token(self: &mut ArgParser, token: str, cursor: &mut i32) -> bool {
+        if !starts(token, "-") { return false; }
+        let mut index: i64 = 0;
+        while index < self.flags.len() as i64 {
+            let name: str = self.flags.get(index).name;
+            let short_name: str = self.flags.get(index).short_name;
+            let takes_value: bool = self.flags.get(index).takes_value;
+            if long_token_matches(token, name) {
+                if takes_value {
+                    let mut value: str = after_equals(token);
+                    if core::text_size(value) == 0 {
+                        *cursor = *cursor + 1;
+                        if *cursor >= self.args.count() { return true; }
+                        value = self.args.at(*cursor);
+                    }
+                    let spec: &mut FlagSpec = self.flags.get_mut(index);
+                    spec.text_value = value;
+                } else {
+                    let spec: &mut FlagSpec = self.flags.get_mut(index);
+                    spec.value = !has_equals_false(token);
+                    if spec.value { spec.text_value = "true"; }
+                    else { spec.text_value = "false"; }
+                }
+                return false;
+            }
+            if short_token_matches(token, short_name) {
+                if takes_value {
+                    let mut value: str = after_short_name(token);
+                    if core::text_size(value) == 0 {
+                        *cursor = *cursor + 1;
+                        if *cursor >= self.args.count() { return true; }
+                        value = self.args.at(*cursor);
+                    }
+                    let spec: &mut FlagSpec = self.flags.get_mut(index);
+                    spec.text_value = value;
+                } else {
+                    let spec: &mut FlagSpec = self.flags.get_mut(index);
+                    spec.value = true;
+                }
+                return false;
+            }
+            index += 1;
+        }
+        // Unknown options are rejected; positional arguments are allowed.
+        return starts(token, "--") || (starts(token, "-") && !same(token, "-"));
+    }
+}
+
+fn same(left: str, right: str) -> bool {
+    return std::text::string::equals_text(left, right);
+}
+
+fn starts(value: str, prefix: str) -> bool {
+    let length: Size = core::text_size(prefix);
+    let value_length: Size = core::text_size(value);
+    if length > value_length { return false; }
+    unsafe {
+        let left: *const u8 = core::address(value) as (*const u8);
+        let right: *const u8 = core::address(prefix) as (*const u8);
+        let mut index: i32 = 0;
+        while (index as Size) < length {
+            if left[index] != right[index] { return false; }
+            index += 1;
+        }
+    }
+    return true;
+}
+
+fn after_equals(value: str) -> str {
+    let mut index: i32 = 0;
+    while (index as Size) < core::text_size(value) {
+        let byte: u8 = unsafe { (core::address(value) as (*const u8))[index] };
+        if byte == '=' {
+            return unsafe { core::borrow((core::address(value) as Size) + (index as Size) + 1) };
+        }
+        index += 1;
+    }
+    return "";
+}
+
+fn after_short_name(value: str) -> str {
+    if core::text_size(value) <= 2 { return ""; }
+    return unsafe { core::borrow((core::address(value) as Size) + 2) };
+}
+
+fn has_equals_false(value: str) -> bool { return same(after_equals(value), "false"); }
+
+fn long_token_matches(token: str, name: str) -> bool {
+    if !starts(token, "--") { return false; }
+    let name_length: Size = core::text_size(name);
+    let name_index: i32 = name_length as i32;
+    if core::text_size(token) < name_length + 2 { return false; }
+    unsafe {
+        let left: *const u8 = core::address(token) as (*const u8);
+        let right: *const u8 = core::address(name) as (*const u8);
+        let mut index: i32 = 0;
+        while (index as Size) < name_length {
+            if left[index + 2] != right[index] { return false; }
+            index += 1;
+        }
+        return left[name_index + 2] == 0 || left[name_index + 2] == '=';
+    }
+}
+
+fn short_token_matches(token: str, short_name: str) -> bool {
+    if !starts(token, "-") || core::text_size(short_name) == 0 { return false; }
+    let short_length: Size = core::text_size(short_name);
+    if core::text_size(token) < short_length + 1 { return false; }
+    unsafe {
+        let left: *const u8 = core::address(token) as (*const u8);
+        let right: *const u8 = core::address(short_name) as (*const u8);
+        let mut index: i32 = 0;
+        while (index as Size) < short_length {
+            if left[index + 1] != right[index] { return false; }
+            index += 1;
+        }
+    }
+    return true;
 }

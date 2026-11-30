@@ -1,0 +1,29 @@
+use std::collections::vec::Vec;
+use std::core::option::Option;
+use std::core::types::Size;
+
+pub struct ArenaId<T> { pub index: Size }
+
+pub class Arena<T> { values: Vec<T> }
+impl<T> Arena<T> {
+    static fn new() -> Self { return new Arena<T> { values: Vec::new::<T>() }; }
+    fn len(self: &Arena<T>) -> Size { return self.values.len(); }
+    fn alloc(self: &mut Arena<T>, value: T) -> ArenaId<T> {
+        let index = self.values.len();
+        self.values.push(value);
+        return new ArenaId<T> { index: index };
+    }
+    fn contains(self: &Arena<T>, id: ArenaId<T>) -> bool { return id.index < self.values.len(); }
+    fn get(self: &Arena<T>, id: ArenaId<T>) -> &T { return self.values.get_ref(id.index as i64); }
+    fn get_mut(self: &mut Arena<T>, id: ArenaId<T>) -> &mut T { return self.values.get_mut(id.index as i64); }
+    fn reset(self: &mut Arena<T>) -> () { self.values.clear(); return; }
+}
+
+pub class TypedArena<T> { arena: Arena<T> }
+impl<T> TypedArena<T> {
+    static fn new() -> Self { return new TypedArena<T> { arena: Arena::new::<T>() }; }
+    fn alloc(self: &mut TypedArena<T>, value: T) -> ArenaId<T> { return self.arena.alloc(value); }
+    fn get(self: &TypedArena<T>, id: ArenaId<T>) -> &T { return self.arena.get(id); }
+    fn get_mut(self: &mut TypedArena<T>, id: ArenaId<T>) -> &mut T { return self.arena.get_mut(id); }
+    fn reset(self: &mut TypedArena<T>) -> () { self.arena.reset(); return; }
+}

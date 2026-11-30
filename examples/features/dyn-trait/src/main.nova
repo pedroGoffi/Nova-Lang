@@ -1,14 +1,148 @@
 import std;
 
-// dyn Trait stores a trait object whose method can be selected at runtime.
-trait Measure { fn measure(self: &Self) -> i32; }
-struct Item { value: i32 }
-impl Measure for Item { fn measure(self: &Item) -> i32 { return self.value; } }
+// `self` imports the module itself; nested groups and aliases select symbols
+// from the same tree. The glob below imports the public names of `std::iter`.
+use std::iter::{self, range::{Range as ImportedRange}, traits::{IteratorView}};
+use std::iter::*;
+use std::memory::{self, slice::{Slice}};
+use std::core::option::{Option};
 
-fn inspect(value: &dyn Measure) -> i32 { return value.measure(); }
+// `pub use` makes a dependency's public item part of this module's API.
+pub use std::iter::range::Range as PublicRange;
+
+pub struct PublicItem {
+    pub value: i32,
+    hidden: i32,
+}
+
+pub class PublicBox {
+    pub value: i32,
+}
+
+// Public methods are legal in both trait declarations and implementations.
+pub trait Renderable {
+    pub fn render(self: &Self) -> i32;
+}
+
+// `dyn Trait` is also valid without `&` in a signature. This method is not
+// called below; it exists to keep the by-value trait-object form explicit.
+pub trait DynConsumer {
+    pub fn consume(self: &Self, value: dyn Renderable) -> i32;
+}
+
+pub trait Renderer {
+    pub fn render_dyn(self: &Self, value: &dyn Renderable) -> i32;
+}
+
+impl PublicItem {
+    pub static fn new(value: i32) -> Self {
+        return new PublicItem { value: value, hidden: 1 };
+    }
+
+    pub fn total(self: &PublicItem) -> i32 {
+        return self.value + self.hidden;
+    }
+}
+
+impl Renderable for PublicItem {
+    pub fn render(self: &PublicItem) -> i32 {
+        return self.value;
+    }
+}
+
+impl DynConsumer for PublicItem {
+    pub fn consume(self: &PublicItem, value: dyn Renderable) -> i32 {
+        // The body is deliberately simple: the example is about the type form.
+        return self.value;
+    }
+}
+
+impl Renderer for PublicItem {
+    pub fn render_dyn(self: &PublicItem, value: &dyn Renderable) -> i32 {
+        return self.value + value.render();
+    }
+}
+
+pub fn accept_dyn(value: dyn Renderable) -> i32 {
+    return 0;
+}
+
+pub fn inspect_dyn(value: &dyn Renderable) -> i32 {
+    return value.render();
+}
+
+pub fn iterator_view(value: &dyn IteratorView) -> bool {
+    return value.is_empty();
+}
+
+pub fn iterator_status(value: &dyn IteratorView) -> Option<bool> {
+    if value.is_empty() { return Some(false); }
+    return Some(true);
+}
+
+pub fn first_slice_value(slice: [i32]) -> i32 {
+    return slice[0];
+}
+
+pub fn first_slice_ref(slice: &[i32]) -> i32 {
+    return slice[0];
+}
 
 fn main() -> i32 {
-    // A concrete Item is passed through the dynamic trait interface.
-    let item = new Item { value: 42 };
-    return inspect(&item) - 42;
+    println!("[1/8] starting dyn-trait feature tour");
+    let item = PublicItem::new(20);
+    let view: &dyn Renderable = &item;
+    let renderer: &dyn Renderer = &item;
+    println!("[2/8] struct/class constructors and shared dyn trait references");
+
+    // The iterator trait is builtin-backed and its public methods are usable
+    // from an impl just like ordinary Nova methods.
+    let mut numbers = ImportedRange::new(0, 2);
+    let first = numbers.next();
+    let second = numbers.next();
+    let _remaining = numbers.remaining();
+    println!("[3/8] iterator dispatch: first={first}, second={second}");
+
+    // Rust-style slices use `[T]` (without a length). The range expression
+    // borrows part of a fixed array and produces a fat pointer plus length.
+    let values: [i32; 4] = [10, 20, 30, 40];
+    let number = 3;
+    let slice: [i32] = values[0..number];
+    let slice_first = first_slice_ref(&slice);
+    let slice_value_first = first_slice_value(slice);
+    println!("[4/8] slice and borrowed-slice indexing: {slice_first}, {slice_value_first}");
+
+    // Public fields on user types are visible. Native slices currently expose
+    // indexing and range construction; their length is known by the range.
+    let boxed = new PublicBox { value: (first + second) as i32 };
+    let _slice_length: u64 = 3;
+    println!("[5/8] public fields and explicit numeric cast: boxed={boxed.value}");
+
+    let dynamic = inspect_dyn(view);
+    let dispatched = renderer.render_dyn(view);
+    println!("[6/8] dynamic method calls: render={dynamic}, renderer={dispatched}");
+    let _reexported: PublicRange = ImportedRange::new(0, 1);
+    let _trait_view = iterator_view(&numbers);
+    println!("[7/8] module aliases, glob imports, nested imports and pub use: view={_trait_view}");
+
+    let mut cursor = 0;
+    while cursor < 2 {
+        if cursor == 0 {
+            println!("[8/8] control flow: while/if first pass");
+        } else {
+            println!("[8/8] control flow: while/else second pass");
+        }
+        cursor += 1;
+    }
+    let status = iterator_status(&numbers);
+    match status {
+        Some(value) => { println!("[8/8] match confirms iterator status={value}"); }
+        None => { println!("[8/8] match found no iterator status"); }
+    }
+
+    let _ = boxed.value;
+    let _ = _slice_length;
+    let _ = _reexported;
+    let _ = _trait_view;
+    return item.total() + dynamic + dispatched + slice_first + slice_value_first + _slice_length as i32 - 104;
 }

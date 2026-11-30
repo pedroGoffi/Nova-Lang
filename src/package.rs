@@ -607,6 +607,7 @@ fn interface_type(ty: &ast::TypeRef) -> String {
                 .join(", ")
         ),
         ast::TypeRef::Array(inner, size) => format!("[{}; {}]", interface_type(inner), size),
+        ast::TypeRef::Slice(inner) => format!("[{}]", interface_type(inner)),
         ast::TypeRef::Pointer { mutable, inner } => format!(
             "*{}{}",
             if *mutable { "mut " } else { "const " },
@@ -841,13 +842,27 @@ pub fn load_detailed_with_paths(
             .to_owned();
         let mut items = loader.load_file(path, &root, "")?;
         load_search_imports(&mut items, &mut loader)?;
+        loader.dependency_roots.insert("std".into());
+        loader.builtin_roots.insert("std".into());
+        items.insert(
+            0,
+            Item::Namespace {
+                name: "std".into(),
+                items: loader.embedded_std("std")?,
+            },
+        );
         let linked = modules::link(ast::Program { items }, &loader)?;
-        return Ok((linked, loader.sources));
+        return Ok((
+            crate::entrypoint::generate_args_entry(&linked)?,
+            loader.sources,
+        ));
     }
     let selected_main = manifest(path)?.main;
     let mut lock =
         vec!["# Nova.lock v2 - path dependencies and source snapshots (non-cryptographic)".into()];
-    let mut use_std = false;
+    // STD is an implicit compiler dependency.  A manifest may still declare
+    // it explicitly for documentation, but that is no longer required.
+    let mut use_std = true;
     let mut program = recursive(
         path,
         &mut HashSet::new(),
@@ -879,6 +894,7 @@ pub fn load_detailed_with_paths(
         );
     }
     let program = modules::link(program, &loader)?;
+    let program = crate::entrypoint::generate_args_entry(&program)?;
     let program = match selected_main {
         Some(method) => crate::entrypoint::generate(&program, &method)?,
         None => program,

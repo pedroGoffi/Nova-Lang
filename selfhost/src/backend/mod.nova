@@ -1,0 +1,3 @@
+// Backend boundary: frontend produces HIR, backend consumes it and emits a
+// structural module. Concrete parsing and typechecking remain frontend-only.
+pub mod codegen;

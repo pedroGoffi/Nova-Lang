@@ -5,6 +5,14 @@ use std::core::value::Clone;
 
 pub class SharedPtr<T> { pointer: *mut T, references: *mut Size }
 
+pub fn shared_new<T>(value: T) -> SharedPtr<T> {
+    unsafe {
+        let pointer: *mut T = raw::alloc_record::<T>();
+        *pointer = value;
+        return SharedPtr::from_raw::<T>(pointer);
+    }
+}
+
 impl<T> SharedPtr<T> {
     [[unsafe]] static fn from_raw(pointer: *mut T) -> Self {
         unsafe {
@@ -14,6 +22,11 @@ impl<T> SharedPtr<T> {
         }
     }
     fn strong_count(self: &SharedPtr<T>) -> Size { unsafe { return *self.references; } }
+    fn get(self: &SharedPtr<T>) -> &T { unsafe { return &*self.pointer; } }
+    fn get_mut(self: &mut SharedPtr<T>) -> &mut T {
+        if self.strong_count() != 1 { std::core::panic::fail("shared value is not unique"); }
+        unsafe { return &mut *self.pointer; }
+    }
     fn clone(self: &SharedPtr<T>) -> SharedPtr<T> {
         let references: *mut Size = self.references;
         unsafe { *references = *references + 1; }
@@ -31,6 +44,30 @@ impl<T> SharedPtr<T> {
         }
         return;
     }
+}
+
+pub class Rc<T> { shared: SharedPtr<T> }
+impl<T> Rc<T> {
+    static fn new(value: T) -> Self { return new Rc<T> { shared: shared_new(value) }; }
+    fn get(self: &Rc<T>) -> &T { return self.shared.get(); }
+    fn strong_count(self: &Rc<T>) -> Size { return self.shared.strong_count(); }
+    fn clone(self: &Rc<T>) -> Rc<T> { return new Rc<T> { shared: self.shared.clone() }; }
+}
+
+// Arc currently uses the shared runtime control block. Its API is isolated so
+// the counter can become atomic without changing callers when atomics land.
+pub class Arc<T> { shared: SharedPtr<T> }
+impl<T> Arc<T> {
+    static fn new(value: T) -> Self { return new Arc<T> { shared: shared_new(value) }; }
+    fn get(self: &Arc<T>) -> &T { return self.shared.get(); }
+    fn strong_count(self: &Arc<T>) -> Size { return self.shared.strong_count(); }
+    fn clone(self: &Arc<T>) -> Arc<T> { return new Arc<T> { shared: self.shared.clone() }; }
+}
+
+pub struct Weak<T> { pointer: *mut T, references: *mut Size }
+impl<T> Weak<T> {
+    fn is_alive(self: &Weak<T>) -> bool { unsafe { return *self.references > 0; } }
+    fn strong_count(self: &Weak<T>) -> Size { unsafe { return *self.references; } }
 }
 
 impl<T> Clone for SharedPtr<T> {

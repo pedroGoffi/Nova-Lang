@@ -1,0 +1,22 @@
+use std::collections::vec::Vec;
+use std::compiler::source::Span;
+use std::text::string::String;
+
+pub enum DiagnosticLevel { Note, Warning, Error }
+pub struct DiagnosticLabel { pub span: Span, pub message: String, pub primary: bool }
+pub class Diagnostic {
+    pub level: DiagnosticLevel,
+    pub code: String,
+    pub message: String,
+    labels: Vec<DiagnosticLabel>,
+    notes: Vec<String>,
+}
+impl Diagnostic {
+    static fn error(code: str, message: str) -> Self {
+        return new Diagnostic { level: DiagnosticLevel::Error, code: String::from(code), message: String::from(message), labels: Vec::new::<DiagnosticLabel>(), notes: Vec::new::<String>() };
+    }
+    fn label(self: &mut Diagnostic, span: Span, message: str, primary: bool) -> () {
+        self.labels.push(new DiagnosticLabel { span: span, message: String::from(message), primary: primary }); return;
+    }
+    fn note(self: &mut Diagnostic, message: str) -> () { self.notes.push(String::from(message)); return; }
+}

@@ -6,7 +6,7 @@ use std::net::tcp::TcpStream;
 
 // Server facade: binding and accepting are expressed with typed sockets.
 // Descriptor management remains entirely inside net::tcp.
-pub fn bind(address: &SocketAddress) -> Result<TcpListener,Error> {
+pub fn bind(address: SocketAddress) -> Result<TcpListener,Error> {
     return TcpListener::bind(address);
 }
 

@@ -63,8 +63,14 @@ fn attrs(attrs: &[Attribute], context: &str, mode: Option<&FunctionMode>) -> Res
         if !a.args.is_empty()
             && matches!(
                 a.name.as_str(),
-                "pure" | "io" | "unsafe" | "async" | "const"
-                    | "comptime" | "comptime_assert" | "static"
+                "pure"
+                    | "io"
+                    | "unsafe"
+                    | "async"
+                    | "const"
+                    | "comptime"
+                    | "comptime_assert"
+                    | "static"
             )
         {
             return Err(format!(
@@ -80,7 +86,9 @@ fn attrs(attrs: &[Attribute], context: &str, mode: Option<&FunctionMode>) -> Res
             "{context}: [[pure]] cannot be combined with [[io]], [[unsafe]] or [[async]]"
         ));
     }
-    if (has(attrs, "const") || has(attrs, "comptime")) && !matches!(mode, Some(FunctionMode::Normal)) {
+    if (has(attrs, "const") || has(attrs, "comptime"))
+        && !matches!(mode, Some(FunctionMode::Normal))
+    {
         return Err(format!("{context}: const functions must be synchronous"));
     }
     if has(attrs, "async") && !matches!(mode, Some(FunctionMode::Async)) {
@@ -119,13 +127,12 @@ impl Effects {
                     if matches!(f.mode, FunctionMode::Async)
                         && !signature.iter().any(|a| a.name == "async")
                     {
-                        signature.push(Attribute { name: "async".into(), args: vec![] });
+                        signature.push(Attribute {
+                            name: "async".into(),
+                            args: vec![],
+                        });
                     }
-                    if self
-                        .signatures
-                        .insert(id.clone(), signature)
-                        .is_some()
-                    {
+                    if self.signatures.insert(id.clone(), signature).is_some() {
                         return Err(format!("duplicate effect signature for '{id}'"));
                     }
                     self.definitions.push((id, namespace.into(), f.clone()));
@@ -199,6 +206,7 @@ impl Effects {
             Expr::Await(_)|Expr::Yield(_)=>return Err(format!("[[pure]] function '{owner}' cannot suspend")),
             Expr::Lambda{..}=>return Err(format!("[[pure]] function '{owner}' needs effect-typed closures; nested lambda not allowed yet")),
             Expr::Binary(a,_,b)|Expr::Index(a,b)=>{self.expr(a,ns,owner)?;self.expr(b,ns,owner)?;},
+            Expr::Slice{value,start,end}=>{self.expr(value,ns,owner)?;self.expr(start,ns,owner)?;self.expr(end,ns,owner)?;},
             Expr::Unary(_,value)|Expr::Deref(value)|Expr::Spread(value)|Expr::Field(value,_)|
             Expr::Cast(value,_)|Expr::AddressOf{value,..}=>self.expr(value,ns,owner)?,
             Expr::Array(values)|Expr::MacroCall(_,values)=>for value in values{self.expr(value,ns,owner)?;},
@@ -222,7 +230,8 @@ impl Effects {
                 | Stmt::CompoundSet { value, .. }
                 | Stmt::Return(Some(value))
                 | Stmt::Defer(value)
-                | Stmt::Expr(value) | Stmt::Tail(value) => self.expr(value, ns, owner)?,
+                | Stmt::Expr(value)
+                | Stmt::Tail(value) => self.expr(value, ns, owner)?,
                 Stmt::If {
                     condition,
                     then_body,
@@ -271,7 +280,15 @@ impl Effects {
 /// control-flow and block-value expressions. Only *declared* effects are used;
 /// unknown indirect/method calls are deliberately rejected in strict effects
 /// functions until the type checker can supply resolved target signatures.
-fn effect_expr(expr:&Expr, ns:&str, owner:&str, caller:&HashSet<String>, signatures:&HashMap<String,Vec<Attribute>>, methods:&HashMap<String,Vec<Attribute>>, ambiguous_methods:&HashSet<String>)->Result<(),String>{
+fn effect_expr(
+    expr: &Expr,
+    ns: &str,
+    owner: &str,
+    caller: &HashSet<String>,
+    signatures: &HashMap<String, Vec<Attribute>>,
+    methods: &HashMap<String, Vec<Attribute>>,
+    ambiguous_methods: &HashSet<String>,
+) -> Result<(), String> {
     match expr {
         Expr::Call(name,args)|Expr::GenericCall(name,_,args) => {
             let called=lookup(signatures,ns,name);
@@ -328,6 +345,11 @@ fn effect_expr(expr:&Expr, ns:&str, owner:&str, caller:&HashSet<String>, signatu
             effect_expr(a,ns,owner,caller,signatures,methods,ambiguous_methods)?;
             effect_expr(b,ns,owner,caller,signatures,methods,ambiguous_methods)?;
         }
+        Expr::Slice{value,start,end}=>{
+            effect_expr(value,ns,owner,caller,signatures,methods,ambiguous_methods)?;
+            effect_expr(start,ns,owner,caller,signatures,methods,ambiguous_methods)?;
+            effect_expr(end,ns,owner,caller,signatures,methods,ambiguous_methods)?;
+        }
         Expr::Unary(_,x)|Expr::Cast(x,_)|Expr::AddressOf{value:x,..}|
         Expr::Field(x,_)|Expr::Spread(x)|Expr::Deref(x)|Expr::Await(x)|Expr::Yield(x)=>
             effect_expr(x,ns,owner,caller,signatures,methods,ambiguous_methods)?,
@@ -338,40 +360,193 @@ fn effect_expr(expr:&Expr, ns:&str, owner:&str, caller:&HashSet<String>, signatu
     }
     Ok(())
 }
-fn effect_stmts(body:&[Stmt],ns:&str,owner:&str,caller:&HashSet<String>,signatures:&HashMap<String,Vec<Attribute>>,methods:&HashMap<String,Vec<Attribute>>,ambiguous_methods:&HashSet<String>)->Result<(),String>{
+fn effect_stmts(
+    body: &[Stmt],
+    ns: &str,
+    owner: &str,
+    caller: &HashSet<String>,
+    signatures: &HashMap<String, Vec<Attribute>>,
+    methods: &HashMap<String, Vec<Attribute>>,
+    ambiguous_methods: &HashSet<String>,
+) -> Result<(), String> {
     for s in body {
         match s {
-            Stmt::Let{init,defer,..}=>{
-                effect_expr(init,ns,owner,caller,signatures,methods,ambiguous_methods)?;
-                if let Some(defer)=defer {effect_expr(defer,ns,owner,caller,signatures,methods,ambiguous_methods)?;}
+            Stmt::Let { init, defer, .. } => {
+                effect_expr(
+                    init,
+                    ns,
+                    owner,
+                    caller,
+                    signatures,
+                    methods,
+                    ambiguous_methods,
+                )?;
+                if let Some(defer) = defer {
+                    effect_expr(
+                        defer,
+                        ns,
+                        owner,
+                        caller,
+                        signatures,
+                        methods,
+                        ambiguous_methods,
+                    )?;
+                }
             }
-            Stmt::Set{value,..}|Stmt::DerefSet{value,..}|Stmt::FieldSet{value,..}|
-            Stmt::CompoundSet{value,..}|Stmt::Return(Some(value))|Stmt::Defer(value)|
-            Stmt::Expr(value)|Stmt::Tail(value)=>effect_expr(value,ns,owner,caller,signatures,methods,ambiguous_methods)?,
-            Stmt::If{condition,then_body,else_body}=>{
-                effect_expr(condition,ns,owner,caller,signatures,methods,ambiguous_methods)?;
-                effect_stmts(then_body,ns,owner,caller,signatures,methods,ambiguous_methods)?;
-                if let Some(body)=else_body {effect_stmts(body,ns,owner,caller,signatures,methods,ambiguous_methods)?;}
+            Stmt::Set { value, .. }
+            | Stmt::DerefSet { value, .. }
+            | Stmt::FieldSet { value, .. }
+            | Stmt::CompoundSet { value, .. }
+            | Stmt::Return(Some(value))
+            | Stmt::Defer(value)
+            | Stmt::Expr(value)
+            | Stmt::Tail(value) => effect_expr(
+                value,
+                ns,
+                owner,
+                caller,
+                signatures,
+                methods,
+                ambiguous_methods,
+            )?,
+            Stmt::If {
+                condition,
+                then_body,
+                else_body,
+            } => {
+                effect_expr(
+                    condition,
+                    ns,
+                    owner,
+                    caller,
+                    signatures,
+                    methods,
+                    ambiguous_methods,
+                )?;
+                effect_stmts(
+                    then_body,
+                    ns,
+                    owner,
+                    caller,
+                    signatures,
+                    methods,
+                    ambiguous_methods,
+                )?;
+                if let Some(body) = else_body {
+                    effect_stmts(
+                        body,
+                        ns,
+                        owner,
+                        caller,
+                        signatures,
+                        methods,
+                        ambiguous_methods,
+                    )?;
+                }
             }
-            Stmt::While{condition,body}=>{
-                effect_expr(condition,ns,owner,caller,signatures,methods,ambiguous_methods)?;
-                effect_stmts(body,ns,owner,caller,signatures,methods,ambiguous_methods)?;
+            Stmt::While { condition, body } => {
+                effect_expr(
+                    condition,
+                    ns,
+                    owner,
+                    caller,
+                    signatures,
+                    methods,
+                    ambiguous_methods,
+                )?;
+                effect_stmts(
+                    body,
+                    ns,
+                    owner,
+                    caller,
+                    signatures,
+                    methods,
+                    ambiguous_methods,
+                )?;
             }
-            Stmt::For{start,end,body,..}=>{
-                effect_expr(start,ns,owner,caller,signatures,methods,ambiguous_methods)?;
-                effect_expr(end,ns,owner,caller,signatures,methods,ambiguous_methods)?;
-                effect_stmts(body,ns,owner,caller,signatures,methods,ambiguous_methods)?;
+            Stmt::For {
+                start, end, body, ..
+            } => {
+                effect_expr(
+                    start,
+                    ns,
+                    owner,
+                    caller,
+                    signatures,
+                    methods,
+                    ambiguous_methods,
+                )?;
+                effect_expr(
+                    end,
+                    ns,
+                    owner,
+                    caller,
+                    signatures,
+                    methods,
+                    ambiguous_methods,
+                )?;
+                effect_stmts(
+                    body,
+                    ns,
+                    owner,
+                    caller,
+                    signatures,
+                    methods,
+                    ambiguous_methods,
+                )?;
             }
-            Stmt::ForEach{iterable,body,..}=>{
-                effect_expr(iterable,ns,owner,caller,signatures,methods,ambiguous_methods)?;
-                effect_stmts(body,ns,owner,caller,signatures,methods,ambiguous_methods)?;
+            Stmt::ForEach { iterable, body, .. } => {
+                effect_expr(
+                    iterable,
+                    ns,
+                    owner,
+                    caller,
+                    signatures,
+                    methods,
+                    ambiguous_methods,
+                )?;
+                effect_stmts(
+                    body,
+                    ns,
+                    owner,
+                    caller,
+                    signatures,
+                    methods,
+                    ambiguous_methods,
+                )?;
             }
-            Stmt::Loop(body)|Stmt::Unsafe(body)=>effect_stmts(body,ns,owner,caller,signatures,methods,ambiguous_methods)?,
-            Stmt::Match{value,arms}=>{
-                effect_expr(value,ns,owner,caller,signatures,methods,ambiguous_methods)?;
-                for arm in arms {effect_stmts(&arm.body,ns,owner,caller,signatures,methods,ambiguous_methods)?;}
+            Stmt::Loop(body) | Stmt::Unsafe(body) => effect_stmts(
+                body,
+                ns,
+                owner,
+                caller,
+                signatures,
+                methods,
+                ambiguous_methods,
+            )?,
+            Stmt::Match { value, arms } => {
+                effect_expr(
+                    value,
+                    ns,
+                    owner,
+                    caller,
+                    signatures,
+                    methods,
+                    ambiguous_methods,
+                )?;
+                for arm in arms {
+                    effect_stmts(
+                        &arm.body,
+                        ns,
+                        owner,
+                        caller,
+                        signatures,
+                        methods,
+                        ambiguous_methods,
+                    )?;
+                }
             }
-            Stmt::Return(None)|Stmt::Break|Stmt::Continue=>{}
+            Stmt::Return(None) | Stmt::Break | Stmt::Continue => {}
         }
     }
     Ok(())
@@ -384,9 +559,15 @@ fn declared_call_effects(name: &str, attributes: &[Attribute]) -> EffectSet {
     intrinsic_call_effects(name, &mut effects);
     for attribute in attributes {
         match attribute.name.as_str() {
-            "async" => { effects.insert("async".into()); }
-            "unsafe" => { effects.insert("unsafe".into()); }
-            "io" => { effects.insert("io".into()); }
+            "async" => {
+                effects.insert("async".into());
+            }
+            "unsafe" => {
+                effects.insert("unsafe".into());
+            }
+            "io" => {
+                effects.insert("io".into());
+            }
             "effects" => effects.extend(attribute.args.iter().cloned()),
             _ => {}
         }
@@ -394,7 +575,11 @@ fn declared_call_effects(name: &str, attributes: &[Attribute]) -> EffectSet {
     effects
 }
 
-fn resolved_name(signatures: &HashMap<String, Vec<Attribute>>, ns: &str, name: &str) -> Option<String> {
+fn resolved_name(
+    signatures: &HashMap<String, Vec<Attribute>>,
+    ns: &str,
+    name: &str,
+) -> Option<String> {
     if name.contains("::") && signatures.contains_key(name) {
         return Some(name.into());
     }
@@ -407,7 +592,10 @@ fn resolved_name(signatures: &HashMap<String, Vec<Attribute>>, ns: &str, name: &
         if scope.is_empty() {
             return None;
         }
-        scope = scope.rsplit_once("::").map(|(parent, _)| parent).unwrap_or("");
+        scope = scope
+            .rsplit_once("::")
+            .map(|(parent, _)| parent)
+            .unwrap_or("");
     }
 }
 
@@ -443,47 +631,226 @@ fn collect_inferred_expr(
             } else {
                 direct.insert("unknown".into());
             }
-            for arg in args { collect_inferred_expr(arg, ns, signatures, methods, ambiguous_methods, direct, calls); }
+            for arg in args {
+                collect_inferred_expr(
+                    arg,
+                    ns,
+                    signatures,
+                    methods,
+                    ambiguous_methods,
+                    direct,
+                    calls,
+                );
+            }
         }
         Expr::MethodCall(receiver, method, args, _) => {
-            if let Some(attributes) = methods.get(method).filter(|_| !ambiguous_methods.contains(method)) {
+            if let Some(attributes) = methods
+                .get(method)
+                .filter(|_| !ambiguous_methods.contains(method))
+            {
                 direct.extend(declared_call_effects(method, attributes));
             } else {
                 direct.insert("unknown".into());
             }
-            collect_inferred_expr(receiver, ns, signatures, methods, ambiguous_methods, direct, calls);
-            for arg in args { collect_inferred_expr(arg, ns, signatures, methods, ambiguous_methods, direct, calls); }
+            collect_inferred_expr(
+                receiver,
+                ns,
+                signatures,
+                methods,
+                ambiguous_methods,
+                direct,
+                calls,
+            );
+            for arg in args {
+                collect_inferred_expr(
+                    arg,
+                    ns,
+                    signatures,
+                    methods,
+                    ambiguous_methods,
+                    direct,
+                    calls,
+                );
+            }
         }
         Expr::CallIndirect(callee, args) => {
             direct.insert("unknown".into());
-            collect_inferred_expr(callee, ns, signatures, methods, ambiguous_methods, direct, calls);
-            for arg in args { collect_inferred_expr(arg, ns, signatures, methods, ambiguous_methods, direct, calls); }
+            collect_inferred_expr(
+                callee,
+                ns,
+                signatures,
+                methods,
+                ambiguous_methods,
+                direct,
+                calls,
+            );
+            for arg in args {
+                collect_inferred_expr(
+                    arg,
+                    ns,
+                    signatures,
+                    methods,
+                    ambiguous_methods,
+                    direct,
+                    calls,
+                );
+            }
         }
         Expr::Await(inner) | Expr::Yield(inner) => {
             direct.insert("async".into());
-            collect_inferred_expr(inner, ns, signatures, methods, ambiguous_methods, direct, calls);
+            collect_inferred_expr(
+                inner,
+                ns,
+                signatures,
+                methods,
+                ambiguous_methods,
+                direct,
+                calls,
+            );
         }
         Expr::Lambda { body, .. } => {
             direct.insert("unknown".into());
-            collect_inferred_stmts(body, ns, signatures, methods, ambiguous_methods, direct, calls);
+            collect_inferred_stmts(
+                body,
+                ns,
+                signatures,
+                methods,
+                ambiguous_methods,
+                direct,
+                calls,
+            );
         }
-        Expr::If { condition, then_body, else_body } => {
-            collect_inferred_expr(condition, ns, signatures, methods, ambiguous_methods, direct, calls);
-            collect_inferred_stmts(then_body, ns, signatures, methods, ambiguous_methods, direct, calls);
-            collect_inferred_stmts(else_body, ns, signatures, methods, ambiguous_methods, direct, calls);
+        Expr::If {
+            condition,
+            then_body,
+            else_body,
+        } => {
+            collect_inferred_expr(
+                condition,
+                ns,
+                signatures,
+                methods,
+                ambiguous_methods,
+                direct,
+                calls,
+            );
+            collect_inferred_stmts(
+                then_body,
+                ns,
+                signatures,
+                methods,
+                ambiguous_methods,
+                direct,
+                calls,
+            );
+            collect_inferred_stmts(
+                else_body,
+                ns,
+                signatures,
+                methods,
+                ambiguous_methods,
+                direct,
+                calls,
+            );
         }
-        Expr::Block(body) => collect_inferred_stmts(body, ns, signatures, methods, ambiguous_methods, direct, calls),
+        Expr::Block(body) => collect_inferred_stmts(
+            body,
+            ns,
+            signatures,
+            methods,
+            ambiguous_methods,
+            direct,
+            calls,
+        ),
         Expr::Binary(left, _, right) | Expr::Index(left, right) => {
-            collect_inferred_expr(left, ns, signatures, methods, ambiguous_methods, direct, calls);
-            collect_inferred_expr(right, ns, signatures, methods, ambiguous_methods, direct, calls);
+            collect_inferred_expr(
+                left,
+                ns,
+                signatures,
+                methods,
+                ambiguous_methods,
+                direct,
+                calls,
+            );
+            collect_inferred_expr(
+                right,
+                ns,
+                signatures,
+                methods,
+                ambiguous_methods,
+                direct,
+                calls,
+            );
         }
-        Expr::Unary(_, inner) | Expr::Cast(inner, _) | Expr::AddressOf { value: inner, .. }
-        | Expr::Field(inner, _) | Expr::Spread(inner) | Expr::Deref(inner) =>
-            collect_inferred_expr(inner, ns, signatures, methods, ambiguous_methods, direct, calls),
-        Expr::Array(values) | Expr::MacroCall(_, values) =>
-            for value in values { collect_inferred_expr(value, ns, signatures, methods, ambiguous_methods, direct, calls); },
-        Expr::StructInit(_, fields) | Expr::GenericStructInit(_, _, fields) =>
-            for (_, value) in fields { collect_inferred_expr(value, ns, signatures, methods, ambiguous_methods, direct, calls); },
+        Expr::Slice { value, start, end } => {
+            collect_inferred_expr(
+                value,
+                ns,
+                signatures,
+                methods,
+                ambiguous_methods,
+                direct,
+                calls,
+            );
+            collect_inferred_expr(
+                start,
+                ns,
+                signatures,
+                methods,
+                ambiguous_methods,
+                direct,
+                calls,
+            );
+            collect_inferred_expr(
+                end,
+                ns,
+                signatures,
+                methods,
+                ambiguous_methods,
+                direct,
+                calls,
+            );
+        }
+        Expr::Unary(_, inner)
+        | Expr::Cast(inner, _)
+        | Expr::AddressOf { value: inner, .. }
+        | Expr::Field(inner, _)
+        | Expr::Spread(inner)
+        | Expr::Deref(inner) => collect_inferred_expr(
+            inner,
+            ns,
+            signatures,
+            methods,
+            ambiguous_methods,
+            direct,
+            calls,
+        ),
+        Expr::Array(values) | Expr::MacroCall(_, values) => {
+            for value in values {
+                collect_inferred_expr(
+                    value,
+                    ns,
+                    signatures,
+                    methods,
+                    ambiguous_methods,
+                    direct,
+                    calls,
+                );
+            }
+        }
+        Expr::StructInit(_, fields) | Expr::GenericStructInit(_, _, fields) => {
+            for (_, value) in fields {
+                collect_inferred_expr(
+                    value,
+                    ns,
+                    signatures,
+                    methods,
+                    ambiguous_methods,
+                    direct,
+                    calls,
+                );
+            }
+        }
         _ => {}
     }
 }
@@ -501,39 +868,190 @@ fn collect_inferred_stmts(
         match stmt {
             Stmt::Unsafe(body) => {
                 direct.insert("unsafe".into());
-                collect_inferred_stmts(body, ns, signatures, methods, ambiguous_methods, direct, calls);
+                collect_inferred_stmts(
+                    body,
+                    ns,
+                    signatures,
+                    methods,
+                    ambiguous_methods,
+                    direct,
+                    calls,
+                );
             }
             Stmt::Let { init, defer, .. } => {
-                collect_inferred_expr(init, ns, signatures, methods, ambiguous_methods, direct, calls);
-                if let Some(value) = defer { collect_inferred_expr(value, ns, signatures, methods, ambiguous_methods, direct, calls); }
+                collect_inferred_expr(
+                    init,
+                    ns,
+                    signatures,
+                    methods,
+                    ambiguous_methods,
+                    direct,
+                    calls,
+                );
+                if let Some(value) = defer {
+                    collect_inferred_expr(
+                        value,
+                        ns,
+                        signatures,
+                        methods,
+                        ambiguous_methods,
+                        direct,
+                        calls,
+                    );
+                }
             }
-            Stmt::Set { value, .. } | Stmt::DerefSet { value, .. }
-            | Stmt::FieldSet { value, .. } | Stmt::CompoundSet { value, .. }
-            | Stmt::Return(Some(value)) | Stmt::Defer(value)
-            | Stmt::Expr(value) | Stmt::Tail(value) =>
-                collect_inferred_expr(value, ns, signatures, methods, ambiguous_methods, direct, calls),
-            Stmt::If { condition, then_body, else_body } => {
-                collect_inferred_expr(condition, ns, signatures, methods, ambiguous_methods, direct, calls);
-                collect_inferred_stmts(then_body, ns, signatures, methods, ambiguous_methods, direct, calls);
-                if let Some(body) = else_body { collect_inferred_stmts(body, ns, signatures, methods, ambiguous_methods, direct, calls); }
+            Stmt::Set { value, .. }
+            | Stmt::DerefSet { value, .. }
+            | Stmt::FieldSet { value, .. }
+            | Stmt::CompoundSet { value, .. }
+            | Stmt::Return(Some(value))
+            | Stmt::Defer(value)
+            | Stmt::Expr(value)
+            | Stmt::Tail(value) => collect_inferred_expr(
+                value,
+                ns,
+                signatures,
+                methods,
+                ambiguous_methods,
+                direct,
+                calls,
+            ),
+            Stmt::If {
+                condition,
+                then_body,
+                else_body,
+            } => {
+                collect_inferred_expr(
+                    condition,
+                    ns,
+                    signatures,
+                    methods,
+                    ambiguous_methods,
+                    direct,
+                    calls,
+                );
+                collect_inferred_stmts(
+                    then_body,
+                    ns,
+                    signatures,
+                    methods,
+                    ambiguous_methods,
+                    direct,
+                    calls,
+                );
+                if let Some(body) = else_body {
+                    collect_inferred_stmts(
+                        body,
+                        ns,
+                        signatures,
+                        methods,
+                        ambiguous_methods,
+                        direct,
+                        calls,
+                    );
+                }
             }
             Stmt::While { condition, body } => {
-                collect_inferred_expr(condition, ns, signatures, methods, ambiguous_methods, direct, calls);
-                collect_inferred_stmts(body, ns, signatures, methods, ambiguous_methods, direct, calls);
+                collect_inferred_expr(
+                    condition,
+                    ns,
+                    signatures,
+                    methods,
+                    ambiguous_methods,
+                    direct,
+                    calls,
+                );
+                collect_inferred_stmts(
+                    body,
+                    ns,
+                    signatures,
+                    methods,
+                    ambiguous_methods,
+                    direct,
+                    calls,
+                );
             }
-            Stmt::For { start, end, body, .. } => {
-                collect_inferred_expr(start, ns, signatures, methods, ambiguous_methods, direct, calls);
-                collect_inferred_expr(end, ns, signatures, methods, ambiguous_methods, direct, calls);
-                collect_inferred_stmts(body, ns, signatures, methods, ambiguous_methods, direct, calls);
+            Stmt::For {
+                start, end, body, ..
+            } => {
+                collect_inferred_expr(
+                    start,
+                    ns,
+                    signatures,
+                    methods,
+                    ambiguous_methods,
+                    direct,
+                    calls,
+                );
+                collect_inferred_expr(
+                    end,
+                    ns,
+                    signatures,
+                    methods,
+                    ambiguous_methods,
+                    direct,
+                    calls,
+                );
+                collect_inferred_stmts(
+                    body,
+                    ns,
+                    signatures,
+                    methods,
+                    ambiguous_methods,
+                    direct,
+                    calls,
+                );
             }
             Stmt::ForEach { iterable, body, .. } => {
-                collect_inferred_expr(iterable, ns, signatures, methods, ambiguous_methods, direct, calls);
-                collect_inferred_stmts(body, ns, signatures, methods, ambiguous_methods, direct, calls);
+                collect_inferred_expr(
+                    iterable,
+                    ns,
+                    signatures,
+                    methods,
+                    ambiguous_methods,
+                    direct,
+                    calls,
+                );
+                collect_inferred_stmts(
+                    body,
+                    ns,
+                    signatures,
+                    methods,
+                    ambiguous_methods,
+                    direct,
+                    calls,
+                );
             }
-            Stmt::Loop(body) => collect_inferred_stmts(body, ns, signatures, methods, ambiguous_methods, direct, calls),
+            Stmt::Loop(body) => collect_inferred_stmts(
+                body,
+                ns,
+                signatures,
+                methods,
+                ambiguous_methods,
+                direct,
+                calls,
+            ),
             Stmt::Match { value, arms } => {
-                collect_inferred_expr(value, ns, signatures, methods, ambiguous_methods, direct, calls);
-                for arm in arms { collect_inferred_stmts(&arm.body, ns, signatures, methods, ambiguous_methods, direct, calls); }
+                collect_inferred_expr(
+                    value,
+                    ns,
+                    signatures,
+                    methods,
+                    ambiguous_methods,
+                    direct,
+                    calls,
+                );
+                for arm in arms {
+                    collect_inferred_stmts(
+                        &arm.body,
+                        ns,
+                        signatures,
+                        methods,
+                        ambiguous_methods,
+                        direct,
+                        calls,
+                    );
+                }
             }
             Stmt::Return(None) | Stmt::Break | Stmt::Continue => {}
         }
@@ -575,10 +1093,15 @@ fn infer_effects(effects: &Effects) -> HashMap<String, EffectSet> {
     while changed {
         changed = false;
         for (owner, targets) in &calls {
-            let additions = targets.iter().filter_map(|target| inferred.get(target))
-                .flat_map(|set| set.iter().cloned()).collect::<Vec<_>>();
+            let additions = targets
+                .iter()
+                .filter_map(|target| inferred.get(target))
+                .flat_map(|set| set.iter().cloned())
+                .collect::<Vec<_>>();
             let owner_effects = inferred.get_mut(owner).expect("inferred function exists");
-            for effect in additions { changed |= owner_effects.insert(effect); }
+            for effect in additions {
+                changed |= owner_effects.insert(effect);
+            }
         }
     }
     inferred
@@ -587,7 +1110,11 @@ fn infer_effects(effects: &Effects) -> HashMap<String, EffectSet> {
 fn validate_inferred_effects(effects: &Effects) -> Result<(), String> {
     let inferred = infer_effects(effects);
     for (name, _, function) in &effects.definitions {
-        let Some(contract) = function.attributes.iter().find(|attribute| attribute.name == "effects") else {
+        let Some(contract) = function
+            .attributes
+            .iter()
+            .find(|attribute| attribute.name == "effects")
+        else {
             continue;
         };
         let allowed = contract.args.iter().cloned().collect::<EffectSet>();
@@ -616,20 +1143,33 @@ fn scalar_comptime_type(ty: &ast::TypeRef) -> bool {
 }
 
 fn procedural_meta_type(ty: &ast::TypeRef, _namespace: &str) -> bool {
-    let ast::TypeRef::Named(name) = ty else { return false; };
+    let ast::TypeRef::Named(name) = ty else {
+        return false;
+    };
     let short_name = name.rsplit("::").next().unwrap_or(name);
-    matches!(short_name,
-        "MetaProgram" | "MetaType" | "MetaClass" | "MetaField" | "MetaFields" | "MetaMethods" |
-        "MetaMethod" | "MetaTypeRef" | "MetaExpr" | "MetaDecl" |
-        "MetaDecls" | "MetaArgs")
+    matches!(
+        short_name,
+        "MetaProgram"
+            | "MetaType"
+            | "MetaClass"
+            | "MetaField"
+            | "MetaFields"
+            | "MetaMethods"
+            | "MetaMethod"
+            | "MetaTypeRef"
+            | "MetaExpr"
+            | "MetaDecl"
+            | "MetaDecls"
+            | "MetaArgs"
+    )
 }
 
 pub fn validate(program: &ast::Program) -> Result<(), String> {
     let mut effects = Effects::default();
     effects.collect(&program.items, "")?;
     for (name, namespace, function) in &effects.definitions {
-        if let Some(contract)=function.attributes.iter().find(|a|a.name=="effects") {
-            let mut declared=contract.args.iter().cloned().collect::<HashSet<_>>();
+        if let Some(contract) = function.attributes.iter().find(|a| a.name == "effects") {
+            let mut declared = contract.args.iter().cloned().collect::<HashSet<_>>();
             // An unsafe function is already inside an unsafe capability
             // context. Its signature remains unsafe for callers, but its own
             // body must be able to call unsafe functions without boilerplate.
@@ -651,23 +1191,36 @@ pub fn validate(program: &ast::Program) -> Result<(), String> {
                 const RUNTIME_EFFECTS: &[&str] = &[
                     "async", "throws", "unsafe", "io", "blocking", "alloc", "spawn", "cancel",
                 ];
-                if let Some(effect) = contract.args.iter().find(|effect| RUNTIME_EFFECTS.contains(&effect.as_str())) {
+                if let Some(effect) = contract
+                    .args
+                    .iter()
+                    .find(|effect| RUNTIME_EFFECTS.contains(&effect.as_str()))
+                {
                     return Err(format!(
                         "error[NOVA-META009]: compile-time function '{name}' cannot require runtime effect '{effect}'"
                     ));
                 }
             }
         }
-        if has(&function.attributes, "pure") || has(&function.attributes, "const") || has(&function.attributes,"comptime") || has(&function.attributes,"comptime_assert") {
+        if has(&function.attributes, "pure")
+            || has(&function.attributes, "const")
+            || has(&function.attributes, "comptime")
+            || has(&function.attributes, "comptime_assert")
+        {
             effects.stmts(&function.body, namespace, name)?;
-            if (has(&function.attributes,"comptime") || has(&function.attributes,"comptime_assert"))
-                && !has(&function.attributes,"meta_proc_intrinsic") {
+            if (has(&function.attributes, "comptime")
+                || has(&function.attributes, "comptime_assert"))
+                && !has(&function.attributes, "meta_proc_intrinsic")
+            {
                 // The constant evaluator accepts scalar values; the procedural
                 // AST evaluator additionally accepts its declared metadata handles.
                 // Do not treat arbitrary named structs as compile-time types.
                 let procedural_signature = has(&function.attributes, "comptime")
                     && !has(&function.attributes, "comptime_assert")
-                    && (function.params.iter().any(|p| procedural_meta_type(&p.ty, namespace))
+                    && (function
+                        .params
+                        .iter()
+                        .any(|p| procedural_meta_type(&p.ty, namespace))
                         || procedural_meta_type(&function.result, namespace));
                 let allowed = |ty: &ast::TypeRef| {
                     scalar_comptime_type(ty)
@@ -679,8 +1232,13 @@ pub fn validate(program: &ast::Program) -> Result<(), String> {
                 if !function.generics.is_empty() {
                     return Err(format!("error[NOVA-CTFE017]: '{name}' cannot be generic until typed CTFE monomorphization is implemented"));
                 }
-                if has(&function.attributes,"comptime_assert") && (!function.params.is_empty() || !matches!(&function.result,ast::TypeRef::Named(t) if t=="bool")) {
-                    return Err(format!("error[NOVA-CTFE017]: #[comptime_assert] '{name}' must be fn() -> bool"));
+                if has(&function.attributes, "comptime_assert")
+                    && (!function.params.is_empty()
+                        || !matches!(&function.result,ast::TypeRef::Named(t) if t=="bool"))
+                {
+                    return Err(format!(
+                        "error[NOVA-CTFE017]: #[comptime_assert] '{name}' must be fn() -> bool"
+                    ));
                 }
             }
             if has(&function.attributes, "const") {
@@ -741,7 +1299,8 @@ mod tests {
     }
     #[test]
     fn comptime_ast_helpers_use_procedural_meta_types() {
-        check(r#"
+        check(
+            r#"
             namespace std { namespace meta {
                 struct MetaType {}
                 struct MetaDecl {}
@@ -752,24 +1311,29 @@ mod tests {
                                args: std::meta::MetaArgs) -> std::meta::MetaDecl {
                 return 0;
             }
-        "#).unwrap();
+        "#,
+        )
+        .unwrap();
     }
     #[test]
     fn comptime_meta_signatures_do_not_allow_unrelated_types() {
-        let unrelated = check("struct Ordinary {} #[comptime] fn bad(value:Ordinary)->i64{return 0;}")
-            .unwrap_err();
+        let unrelated =
+            check("struct Ordinary {} #[comptime] fn bad(value:Ordinary)->i64{return 0;}")
+                .unwrap_err();
         assert!(unrelated.contains("NOVA-CTFE017"), "{unrelated}");
 
         let mixed = check("#[comptime] fn bad(target:std::meta::MetaType, other:Ordinary)->std::meta::MetaDecl{return 0;}")
             .unwrap_err();
         assert!(mixed.contains("NOVA-CTFE017"), "{mixed}");
 
-        let wrong_return = check("#[comptime] fn bad(target:std::meta::MetaType)->Ordinary{return 0;}")
-            .unwrap_err();
+        let wrong_return =
+            check("#[comptime] fn bad(target:std::meta::MetaType)->Ordinary{return 0;}")
+                .unwrap_err();
         assert!(wrong_return.contains("NOVA-CTFE017"), "{wrong_return}");
 
-        let assertion = check("#[comptime_assert] fn bad(value:std::meta::MetaType)->bool{return true;}")
-            .unwrap_err();
+        let assertion =
+            check("#[comptime_assert] fn bad(value:std::meta::MetaType)->bool{return true;}")
+                .unwrap_err();
         assert!(assertion.contains("NOVA-CTFE017"), "{assertion}");
     }
     #[test]
@@ -792,8 +1356,7 @@ mod tests {
             name: "NB::GetMapping".into(),
             args: vec!["\"/users/{id}\"".into()],
         };
-        attrs(&[nb_mapping], "method 'find'", Some(&FunctionMode::Normal))
-            .unwrap();
+        attrs(&[nb_mapping], "method 'find'", Some(&FunctionMode::Normal)).unwrap();
     }
 }
 
@@ -801,16 +1364,26 @@ mod tests {
 mod meta_effect_tests {
     use super::*;
     use crate::grammar;
-    fn check(src:&str)->Result<(),String>{
-        let ast=grammar::ProgramParser::new().parse(src).map_err(|e|format!("{e:?}"))?;
+    fn check(src: &str) -> Result<(), String> {
+        let ast = grammar::ProgramParser::new()
+            .parse(src)
+            .map_err(|e| format!("{e:?}"))?;
         crate::meta::validate(&ast)?;
         validate(&ast)
     }
     #[test]
     fn source_declared_effects_check_calls() {
-        let prefix="#[meta_effect] trait network {} #[effects(network)] fn request()->i32{return 1;} ";
-        check(&format!("{prefix} #[effects(network)] fn main()->i32{{return request();}}" )).unwrap();
-        assert!(check(&format!("{prefix} #[effects(database)] fn main()->i32{{return request();}}" )).unwrap_err().contains("NOVA-META008"));
+        let prefix =
+            "#[meta_effect] trait network {} #[effects(network)] fn request()->i32{return 1;} ";
+        check(&format!(
+            "{prefix} #[effects(network)] fn main()->i32{{return request();}}"
+        ))
+        .unwrap();
+        assert!(check(&format!(
+            "{prefix} #[effects(database)] fn main()->i32{{return request();}}"
+        ))
+        .unwrap_err()
+        .contains("NOVA-META008"));
         let database_error = check(&format!("{prefix} #[meta_effect] trait database {{}} #[effects(database)] fn main()->i32{{return request();}}" )).unwrap_err();
         assert!(database_error.contains("NOVA-EFF002") || database_error.contains("NOVA-EFF005"));
         assert!(check(&format!("{prefix} fn other()->i32{{return 1;}} #[effects(network)] fn main()->i32{{return other();}}" )).unwrap_err().contains("NOVA-EFF003"));
@@ -819,8 +1392,9 @@ mod meta_effect_tests {
     #[test]
     fn inferred_effects_propagate_through_unannotated_callees() {
         let missing = check(
-            "async fn worker()->i64{return 1;} #[effects(io)] fn main()->i32{worker();return 0;}"
-        ).unwrap_err();
+            "async fn worker()->i64{return 1;} #[effects(io)] fn main()->i32{worker();return 0;}",
+        )
+        .unwrap_err();
         assert!(missing.contains("NOVA-EFF005"), "{missing}");
 
         check(
@@ -856,9 +1430,7 @@ mod meta_effect_tests {
 
     #[test]
     fn comptime_functions_cannot_publish_runtime_effects() {
-        let error = check(
-            "#[comptime] #[effects(io)] fn inspect()->i32{return 1;}"
-        ).unwrap_err();
+        let error = check("#[comptime] #[effects(io)] fn inspect()->i32{return 1;}").unwrap_err();
         assert!(error.contains("NOVA-META009"), "{error}");
     }
 }

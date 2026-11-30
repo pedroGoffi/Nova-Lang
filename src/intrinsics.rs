@@ -65,7 +65,10 @@ mod tests {
 
     #[test]
     fn compiler_intrinsics_have_one_canonical_name() {
-        assert_eq!(Intrinsic::from_name("__nova_internal_byte_offset"), Some(Intrinsic::ByteOffset));
+        assert_eq!(
+            Intrinsic::from_name("__nova_internal_byte_offset"),
+            Some(Intrinsic::ByteOffset)
+        );
         assert_eq!(Intrinsic::ByteOffset.name(), "__nova_internal_byte_offset");
         assert_eq!(Intrinsic::from_name("byte_offset"), None);
         assert_eq!(Intrinsic::from_name("__nova_internal_unknown"), None);
@@ -73,10 +76,22 @@ mod tests {
 
     #[test]
     fn math_intrinsics_are_compiler_owned() {
-        assert_eq!(Intrinsic::from_name("__nova_internal_sqrt_f64"), Some(Intrinsic::SqrtF64));
-        assert_eq!(Intrinsic::from_name("__nova_internal_abs_f64"), Some(Intrinsic::AbsF64));
-        assert_eq!(Intrinsic::from_name("__nova_internal_floor_f64"), Some(Intrinsic::FloorF64));
-        assert_eq!(Intrinsic::from_name("__nova_internal_ceil_f64"), Some(Intrinsic::CeilF64));
+        assert_eq!(
+            Intrinsic::from_name("__nova_internal_sqrt_f64"),
+            Some(Intrinsic::SqrtF64)
+        );
+        assert_eq!(
+            Intrinsic::from_name("__nova_internal_abs_f64"),
+            Some(Intrinsic::AbsF64)
+        );
+        assert_eq!(
+            Intrinsic::from_name("__nova_internal_floor_f64"),
+            Some(Intrinsic::FloorF64)
+        );
+        assert_eq!(
+            Intrinsic::from_name("__nova_internal_ceil_f64"),
+            Some(Intrinsic::CeilF64)
+        );
     }
 
     #[test]

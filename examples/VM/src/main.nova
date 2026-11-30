@@ -1,0 +1,89 @@
+mod inst;
+
+use std::collections::vec::Vec;
+use inst::bytecode::Bytecode;
+use inst::engine::CPU;
+use inst::inst::{Instruction, Value};
+use parsing::cursor::Cursor;
+
+// Demonstrates functions/frames, globals, control flow, typed values and heap objects.
+fn factorial_program() -> Vec<Instruction> {
+    let mut code = Bytecode::new();
+
+    // Function square(value): each CALL creates an isolated local frame.
+    let entry_jump = code.emit(Instruction::JUMP(0));
+    let square_function = code.offset();
+    code.emit(Instruction::LOAD_LOCAL(0));
+    code.emit(Instruction::DUP);
+    code.emit(Instruction::MUL);
+    code.emit(Instruction::RETURN_VALUE);
+
+    let main_entry = code.offset();
+    code.patch(entry_jump, Instruction::JUMP(main_entry));
+    code.emit(Instruction::CONSTANT(Value::TEXT("square(12) = ")));
+    code.emit(Instruction::PRINT);
+    code.emit(Instruction::CONSTANT(Value::INT(12)));
+    code.emit(Instruction::CALL(square_function, 1, 1));
+    code.emit(Instruction::PRINT_LINE);
+
+    code.emit(Instruction::CONSTANT(Value::TEXT("factorial(5) = ")));
+    code.emit(Instruction::PRINT);
+    code.emit(Instruction::CONSTANT(Value::INT(5)));
+    code.emit(Instruction::STORE_GLOBAL(0));  // global 0 = n
+    code.emit(Instruction::CONSTANT(Value::INT(1)));
+    code.emit(Instruction::STORE_GLOBAL(1));  // global 1 = result
+
+    let loop_start = code.offset();
+    code.emit(Instruction::LOAD_GLOBAL(0));
+    code.emit(Instruction::CONSTANT(Value::INT(1)));
+    code.emit(Instruction::GT);
+    let exit_jump = code.emit(Instruction::JUMP_IF_ZERO(0));
+
+    code.emit(Instruction::LOAD_GLOBAL(1));
+    code.emit(Instruction::LOAD_GLOBAL(0));
+    code.emit(Instruction::MUL);
+    code.emit(Instruction::STORE_GLOBAL(1));
+    code.emit(Instruction::LOAD_GLOBAL(0));
+    code.emit(Instruction::CONSTANT(Value::INT(1)));
+    code.emit(Instruction::SUB);
+    code.emit(Instruction::STORE_GLOBAL(0));
+    code.emit(Instruction::JUMP(loop_start));
+
+    let loop_end = code.offset();
+    code.patch(exit_jump, Instruction::JUMP_IF_ZERO(loop_end));
+    code.emit(Instruction::LOAD_GLOBAL(1));
+    code.emit(Instruction::PRINT_LINE);
+
+    // A two-field heap object accessed through a stable VM handle.
+    code.emit(Instruction::NEW_OBJECT(2));
+    code.emit(Instruction::DUP);
+    code.emit(Instruction::CONSTANT(Value::TEXT("Nova object")));
+    code.emit(Instruction::SET_FIELD(0));
+    code.emit(Instruction::DUP);
+    code.emit(Instruction::CONSTANT(Value::INT(7)));
+    code.emit(Instruction::SET_FIELD(1));
+    code.emit(Instruction::CONSTANT(Value::TEXT("object.name = ")));
+    code.emit(Instruction::PRINT);
+    code.emit(Instruction::DUP);
+    code.emit(Instruction::GET_FIELD(0));
+    code.emit(Instruction::PRINT_LINE);
+    code.emit(Instruction::CONSTANT(Value::TEXT("object.version = ")));
+    code.emit(Instruction::PRINT);
+    code.emit(Instruction::GET_FIELD(1));
+    code.emit(Instruction::PRINT_LINE);
+    code.emit(Instruction::HALT);
+    return code.finish();
+}
+
+fn main() -> i32 {
+    // The external parsing package is the seed for the future source frontend.
+    let mut cursor = Cursor::new("let answer = 42");
+    let keyword_span = cursor.scan_identifier();
+    let keyword = cursor.text(keyword_span);
+    println!("parser first token = {keyword}");
+
+    let mut cpu = CPU::new();
+    cpu.load_program(factorial_program());
+    cpu.execute();
+    return 0;
+}

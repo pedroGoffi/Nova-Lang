@@ -1,0 +1,12 @@
+use std::collections::vec::Vec;
+use std::core::types::Size;
+
+pub class Stack<T> { values: Vec<T> }
+impl<T> Stack<T> {
+    static fn new() -> Self { return new Stack<T> { values: Vec::new::<T>() }; }
+    fn len(self: &Stack<T>) -> Size { return self.values.len(); }
+    fn is_empty(self: &Stack<T>) -> bool { return self.values.is_empty(); }
+    fn push(self: &mut Stack<T>, value: T) -> () { self.values.push(value); return; }
+    fn pop(self: &mut Stack<T>) -> T { return self.values.pop(); }
+    fn top(self: &Stack<T>) -> &T { return self.values.get_ref((self.values.len() - 1) as i64); }
+}

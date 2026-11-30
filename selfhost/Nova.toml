@@ -1,7 +1,8 @@
 [package]
-name = "nova_selfhost"
+name = "selfhost"
 version = "0.1.0"
 entry = "src/main.nova"
 
 [dependencies]
 std = { builtin = "std" }
+parsing = { path = "../packages/parsing" }

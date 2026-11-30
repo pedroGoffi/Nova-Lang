@@ -1,0 +1,133 @@
+use std::core;
+use std::core::types::Size;
+use std::text::string::String;
+use frontend::token::Token;
+use std::collections::vec::Vec;
+
+pub class Lexer {
+    source: String,
+    offset: Size,
+    line: Size,
+    column: Size,
+    token_index: Size,
+    emitted_eof: bool
+}
+
+impl Lexer {
+    pub static fn new(source: *const u8) -> Lexer {
+        return new Lexer { source: String::from_cstr(source), offset: 0 as Size, line: 0 as Size, column: 0 as Size, token_index: 0 as Size, emitted_eof: false };
+    }
+    pub fn eof(self: &Self) -> bool { return self.offset >= self.source.len(); }
+    fn peek(self: &Self, distance: Size) -> u8 { if self.offset + distance >= self.source.len() { return 0; } return self.source.byte_at(self.offset + distance); }
+    fn advance(self: &mut Self) -> u8 {
+        if self.eof() { return 0; }
+        let value = self.source.byte_at(self.offset); self.offset += 1;
+        if value == 10 { self.line += 1; self.column = 0; } else { self.column += 1; }
+        return value;
+    }
+    static fn is_space(value: u8) -> bool { return value == 32 || value == 9 || value == 10 || value == 13; }
+    static fn is_digit(value: u8) -> bool { return value >= 48 && value <= 57; }
+    static fn is_alpha(value: u8) -> bool { return (value >= 65 && value <= 90) || (value >= 97 && value <= 122) || value == 95; }
+    static fn is_alnum(value: u8) -> bool { return Lexer::is_alpha(value) || Lexer::is_digit(value); }
+    fn text(self: &Self, start: Size, end: Size) -> String { return self.source.substring(start, end - start); }
+    static fn same(left: str, right: str) -> bool { return std::text::string::equals_text(left, right); }
+    fn keyword(self: &Self, value: str) -> str {
+        if Lexer::same(value, "fn") { return "KW_FN"; }
+        if Lexer::same(value, "let") { return "KW_LET"; }
+        if Lexer::same(value, "mut") { return "KW_MUT"; }
+        if Lexer::same(value, "class") { return "KW_CLASS"; }
+        if Lexer::same(value, "struct") { return "KW_STRUCT"; }
+        if Lexer::same(value, "enum") { return "KW_ENUM"; }
+        if Lexer::same(value, "trait") { return "KW_TRAIT"; }
+        if Lexer::same(value, "impl") { return "KW_IMPL"; }
+        if Lexer::same(value, "return") { return "KW_RETURN"; }
+        if Lexer::same(value, "if") { return "KW_IF"; }
+        if Lexer::same(value, "else") { return "KW_ELSE"; }
+        if Lexer::same(value, "while") { return "KW_WHILE"; }
+        if Lexer::same(value, "loop") { return "KW_LOOP"; }
+        if Lexer::same(value, "for") { return "KW_FOR"; }
+        if Lexer::same(value, "in") { return "KW_IN"; }
+        if Lexer::same(value, "match") { return "KW_MATCH"; }
+        if Lexer::same(value, "true") || Lexer::same(value, "false") { return "BOOL"; }
+        if Lexer::same(value, "pub") { return "KW_PUB"; }
+        if Lexer::same(value, "use") { return "KW_USE"; }
+        if Lexer::same(value, "mod") { return "KW_MOD"; }
+        return "IDENT";
+    }
+    fn make(self: &mut Self, kind: str, start: Size, line: Size, column: Size) -> Token {
+        let lexeme = self.text(start, self.offset);
+        let token = Token::new(kind, lexeme, self.token_index, start, line, column);
+        println!("{}", token.describe().as_str());
+        self.token_index += 1; return token;
+    }
+    fn skip(self: &mut Self) -> () {
+        while !self.eof() {
+            while !self.eof() && Lexer::is_space(self.peek(0)) { self.advance(); }
+            if self.peek(0) == 47 && self.peek(1) == 47 { while !self.eof() && self.advance() != 10 { } continue; }
+            if self.peek(0) == 47 && self.peek(1) == 42 {
+                self.advance(); self.advance();
+                while !self.eof() { let value = self.advance(); if value == 42 && self.peek(0) == 47 { self.advance(); break; } }
+                continue;
+            }
+            break;
+        }
+        return;
+    }
+    fn identifier(self: &mut Self, start: Size, line: Size, column: Size) -> Token {
+        while !self.eof() && Lexer::is_alnum(self.peek(0)) { self.advance(); }
+        let value = self.text(start, self.offset); return self.make(self.keyword(value.as_str()), start, line, column);
+    }
+    fn number(self: &mut Self, start: Size, line: Size, column: Size) -> Token {
+        while !self.eof() && Lexer::is_digit(self.peek(0)) { self.advance(); }
+        if self.peek(0) == 46 && Lexer::is_digit(self.peek(1)) { self.advance(); while !self.eof() && Lexer::is_digit(self.peek(0)) { self.advance(); } return self.make("FLOAT", start, line, column); }
+        return self.make("INT", start, line, column);
+    }
+    fn string(self: &mut Self, start: Size, line: Size, column: Size) -> Token {
+        self.advance();
+        while !self.eof() { let value = self.advance(); if value == 92 && !self.eof() { self.advance(); continue; } if value == 34 { break; } }
+        return self.make("STRING", start, line, column);
+    }
+    pub fn next_token(self: &mut Self) -> Token {
+        self.skip();
+        if self.eof() { if self.emitted_eof { return Token::new("EOF", String::from(""), self.token_index, self.offset, self.line, self.column); } self.emitted_eof = true; return self.make("EOF", self.offset, self.line, self.column); }
+        let start = self.offset; let line = self.line; let column = self.column; let value = self.peek(0);
+        if Lexer::is_alpha(value) { self.advance(); return self.identifier(start, line, column); }
+        if Lexer::is_digit(value) { self.advance(); return self.number(start, line, column); }
+        if value == 34 { return self.string(start, line, column); }
+        let two = self.peek(1);
+        if (value == 61 && two == 61) || (value == 61 && two == 62) || (value == 33 && two == 61) || (value == 60 && two == 61) || (value == 62 && two == 61) || (value == 60 && two == 60) || (value == 62 && two == 62) || (value == 38 && two == 38) || (value == 124 && two == 124) || (value == 45 && two == 62) || (value == 58 && two == 58) || (value == 46 && two == 46) { self.advance(); self.advance(); return self.make("OP", start, line, column); }
+        self.advance();
+        if value == 43 || value == 45 || value == 42 || value == 47 || value == 61 || value == 33 || value == 60 || value == 62 || value == 38 || value == 124 || value == 37 { return self.make("OP", start, line, column); }
+        return self.make("PUNCT", start, line, column);
+    }
+}
+
+pub fn lex_cstr(source: *const u8) -> Size {
+    let mut lexer = Lexer::new(source); let mut count: Size = 0;
+    while true { let token = lexer.next_token(); count += 1; if token.is_eof() { break; } }
+    return count;
+}
+
+// Parser-facing scan: unlike lex_cstr this retains the complete token stream.
+pub fn scan(source: *const u8) -> Vec<Token> {
+    let mut lexer = Lexer::new(source);
+    let mut tokens = Vec::new::<Token>();
+    while true {
+        let token = lexer.next_token();
+        let end = token.is_eof();
+        tokens.push(token);
+        if end { break; }
+    }
+    return tokens;
+}
+
+#[unsafe]
+fn pointer_of(source: str) -> *const u8 {
+    return core::address(source) as (*const u8);
+}
+
+#[unsafe]
+pub fn lex_example() -> Size {
+    let source: str = "fn add(a: i64, b: i64) -> i64 { return a + b; }";
+    return lex_cstr(pointer_of(source));
+}

@@ -1,0 +1,15 @@
+use std::collections::hash_map::{HashMap,HashMapKey};
+use std::core::types::Size;
+use std::core::value::{Eq,Hash};
+
+pub class HashSet<T> { values: HashMap<T,bool> }
+
+impl<T: HashMapKey> HashSet<T> {
+    static fn new() -> Self { return new HashSet<T> { values: HashMap::new::<T,bool>() }; }
+    fn len(self: &HashSet<T>) -> Size { return self.values.len(); }
+    fn is_empty(self: &HashSet<T>) -> bool { return self.values.is_empty(); }
+    fn contains(self: &HashSet<T>, value: &T) -> bool { return self.values.contains_key(value); }
+    fn insert(self: &mut HashSet<T>, value: T) -> bool { return self.values.insert(value, true); }
+    fn remove(self: &mut HashSet<T>, value: &T) -> bool { return self.values.remove(value); }
+    fn clear(self: &mut HashSet<T>) -> () { self.values.clear(); return; }
+}

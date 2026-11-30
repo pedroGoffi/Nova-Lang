@@ -1,11 +1,15 @@
-use std::abi::llvm::write_bytes;
-use std::core::address;
-use std::core::text_size;
-use std::io::traits::Write;
-use std::core::types::Size;
-use std::error::error::Error;
-use std::error::result::Result;
-use std::io::file::File;
+pub use std::abi::llvm::write_bytes;
+pub use std::core::address;
+pub use std::core::text_size;
+pub use std::core::types::Size;
+pub use std::error::error::Error;
+pub use std::error::result::Result;
+pub use std::io::file::File;
+
+
+pub trait Write {
+    fn write(self: &Self, value: str) -> Result<Size,Error>;
+}
 
 pub class Writer { descriptor: i32 }
 
@@ -42,10 +46,6 @@ impl Write for Writer {
     }
 }
 
-pub fn stdout() -> Writer { return Writer::new(1); }
-pub fn stderr() -> Writer { return Writer::new(2); }
-
-
 impl File
 {
     static fn from_descriptor(descriptor: i32) -> File
@@ -61,3 +61,7 @@ impl File
         File::from_descriptor(io::stderr_descriptor())
     }
 }
+
+
+let stdout: Writer = Writer::new(1);
+let stderr: Writer = Writer::new(1);

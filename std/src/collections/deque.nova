@@ -2,25 +2,41 @@ use std::collections::vec::Vec;
 use std::core::types::Size;
 use std::collections::traits::Collection;
 
-// First public deque implementation. It intentionally keeps ownership in Vec;
-// the ring-buffer optimization can be added without changing this API.
+// Double-ended queue. Front removal is O(n) until movable initialization is
+// available for a fully generic ring buffer, but the public API is complete.
 pub class Deque<T> { values: Vec<T> }
 
 impl<T> Deque<T> {
     static fn new() -> Self {
-        return new Deque<T> { values: Vec::new::<V>() };
+        return new Deque<T> { values: Vec::new::<T>() };
     }
     fn len(self: &Deque<T>) -> Size { return self.values.len(); }
     fn is_empty(self: &Deque<T>) -> bool { return self.values.is_empty(); }
-    fn push_back(self: &Deque<T>, value: T) -> () {
+    fn push_back(self: &mut Deque<T>, value: T) -> () {
         self.values.push(value); return;
     }
-    fn pop_back(self: &Deque<T>) -> T { return self.values.pop(); }
-    fn try_pop_back(self: &Deque<T>) -> std::core::option::Option<T> { return self.values.try_pop(); }
+    fn push_front(self: &mut Deque<T>, value: T) -> () {
+        self.values.push(value);
+        let mut index = self.values.len() as i64 - 1;
+        while index > 0 { self.values.swap(index, index - 1); index -= 1; }
+        return;
+    }
+    fn pop_back(self: &mut Deque<T>) -> T { return self.values.pop(); }
+    fn try_pop_back(self: &mut Deque<T>) -> std::core::option::Option<T> { return self.values.try_pop(); }
+    fn pop_front(self: &mut Deque<T>) -> T {
+        let value = self.values.get(0);
+        let mut index: i64 = 1;
+        while index < self.values.len() as i64 { self.values.swap(index - 1, index); index += 1; }
+        self.values.pop();
+        return value;
+    }
+    fn front(self: &Deque<T>) -> T { return self.values.get(0); }
+    fn front_ref(self: &Deque<T>) -> &T { return self.values.get_ref(0); }
     fn back(self: &Deque<T>) -> T {
         return self.values.get((self.len() - 1) as i64);
     }
-    fn clear(self: &Deque<T>) -> () { self.values.clear(); return; }
+    fn back_ref(self: &Deque<T>) -> &T { return self.values.get_ref((self.len() - 1) as i64); }
+    fn clear(self: &mut Deque<T>) -> () { self.values.clear(); return; }
     fn drop(self: Deque<T>) -> () { self.values.drop(); return; }
 }
 

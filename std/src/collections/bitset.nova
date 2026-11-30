@@ -1,0 +1,47 @@
+use std::collections::vec::Vec;
+use std::core::types::Size;
+
+pub class BitSet { words: Vec<u64>, bits: Size }
+impl BitSet {
+    static fn new() -> Self { return new BitSet { words: Vec::new::<u64>(), bits: 0 }; }
+    fn ensure(self: &mut BitSet, bit: Size) -> () {
+        let needed = bit / 64 + 1;
+        while self.words.len() < needed { self.words.push(0); }
+        if self.bits <= bit { self.bits = bit + 1; }
+        return;
+    }
+    fn insert(self: &mut BitSet, bit: Size) -> bool {
+        self.ensure(bit);
+        let word = bit / 64; let mask: u64 = 1 << (bit % 64);
+        let old = self.words.get(word as i64);
+        self.words.set(word as i64, old | mask);
+        return (old & mask) == 0;
+    }
+    fn contains(self: &BitSet, bit: Size) -> bool {
+        if bit >= self.bits { return false; }
+        return (self.words.get((bit / 64) as i64) & ((1 as u64) << (bit % 64))) != 0;
+    }
+    fn remove(self: &mut BitSet, bit: Size) -> bool {
+        if !self.contains(bit) { return false; }
+        let word = bit / 64; let mask: u64 = 1 << (bit % 64);
+        self.words.set(word as i64, self.words.get(word as i64) & ~mask);
+        return true;
+    }
+    fn capacity(self: &BitSet) -> Size { return self.words.len() * 64; }
+    fn clear(self: &mut BitSet) -> () { self.words.clear(); self.bits = 0; return; }
+}
+
+pub class BitVec { values: BitSet, length: Size }
+impl BitVec {
+    static fn new() -> Self { return new BitVec { values: BitSet::new(), length: 0 }; }
+    fn len(self: &BitVec) -> Size { return self.length; }
+    fn push(self: &mut BitVec, value: bool) -> () {
+        if value { self.values.insert(self.length); }
+        self.length += 1; return;
+    }
+    fn get(self: &BitVec, index: Size) -> bool { return self.values.contains(index); }
+    fn set(self: &mut BitVec, index: Size, value: bool) -> () {
+        if value { self.values.insert(index); } else { self.values.remove(index); }
+        return;
+    }
+}

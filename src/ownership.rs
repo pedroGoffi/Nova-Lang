@@ -43,7 +43,13 @@ struct Loan {
 }
 impl Loan {
     fn single(source: LocalId, exclusive: bool, fields: Option<Vec<usize>>) -> Self {
-        Self { origins: vec![LoanOrigin { source, exclusive, fields }] }
+        Self {
+            origins: vec![LoanOrigin {
+                source,
+                exclusive,
+                fields,
+            }],
+        }
     }
 
     fn insert_origin(&mut self, origin: LoanOrigin) {
@@ -82,9 +88,21 @@ fn merge_slots(state: &mut State, left: &State, right: &State) {
         .collect();
     state.slots.clear();
     for key in keys {
-        let left = left.slots.get(&key).copied().unwrap_or(Availability::Available);
-        let right = right.slots.get(&key).copied().unwrap_or(Availability::Available);
-        let merged = if left == right { left } else { Availability::MaybeMoved };
+        let left = left
+            .slots
+            .get(&key)
+            .copied()
+            .unwrap_or(Availability::Available);
+        let right = right
+            .slots
+            .get(&key)
+            .copied()
+            .unwrap_or(Availability::Available);
+        let merged = if left == right {
+            left
+        } else {
+            Availability::MaybeMoved
+        };
         if merged != Availability::Available {
             state.slots.insert(key, merged);
         }
@@ -92,13 +110,32 @@ fn merge_slots(state: &mut State, left: &State, right: &State) {
 }
 
 fn merge_fields(state: &mut State, left: &State, right: &State) {
-    let keys: HashSet<(LocalId, usize)> = left.fields.keys().chain(right.fields.keys()).copied().collect();
+    let keys: HashSet<(LocalId, usize)> = left
+        .fields
+        .keys()
+        .chain(right.fields.keys())
+        .copied()
+        .collect();
     state.fields.clear();
     for key in keys {
-        let left = left.fields.get(&key).copied().unwrap_or(Availability::Available);
-        let right = right.fields.get(&key).copied().unwrap_or(Availability::Available);
-        let merged = if left == right { left } else { Availability::MaybeMoved };
-        if merged != Availability::Available { state.fields.insert(key, merged); }
+        let left = left
+            .fields
+            .get(&key)
+            .copied()
+            .unwrap_or(Availability::Available);
+        let right = right
+            .fields
+            .get(&key)
+            .copied()
+            .unwrap_or(Availability::Available);
+        let merged = if left == right {
+            left
+        } else {
+            Availability::MaybeMoved
+        };
+        if merged != Availability::Available {
+            state.fields.insert(key, merged);
+        }
     }
 }
 
@@ -131,6 +168,7 @@ fn owns_value(types: &Types, ty: TypeId, explicit_drop: &HashSet<String>) -> boo
                 owning
             }
             TypeKind::Array { element, .. } => visit(types, element, explicit_drop, seen),
+            TypeKind::Slice { .. } => false,
             _ => false,
         }
     }
@@ -199,7 +237,9 @@ impl OwnershipCfg {
                 Stmt::If { condition, .. } | Stmt::While { condition, .. } => {
                     collect_locals(condition, &mut node.uses);
                 }
-                Stmt::For { local, start, end, .. } => {
+                Stmt::For {
+                    local, start, end, ..
+                } => {
                     collect_locals(start, &mut node.uses);
                     collect_locals(end, &mut node.uses);
                     node.defs.insert(*local);
@@ -239,14 +279,19 @@ impl OwnershipCfg {
             }
 
             match statement {
-                Stmt::If { then_body, else_body, .. } => {
+                Stmt::If {
+                    then_body,
+                    else_body,
+                    ..
+                } => {
                     let join = self.add_node(None);
                     let then_exits = self.build_block(then_body, vec![node], loop_targets, false);
                     for exit in then_exits.iter().copied() {
                         self.edge(exit, join);
                     }
                     if let Some(else_body) = else_body {
-                        let else_exits = self.build_block(else_body, vec![node], loop_targets, false);
+                        let else_exits =
+                            self.build_block(else_body, vec![node], loop_targets, false);
                         for exit in else_exits.iter().copied() {
                             self.edge(exit, join);
                         }
@@ -373,9 +418,7 @@ impl OwnershipCfg {
                         .filter(|local| !self.nodes[index].defs.contains(*local))
                         .copied(),
                 );
-                if live_out != self.nodes[index].live_out
-                    || live_in != self.nodes[index].live_in
-                {
+                if live_out != self.nodes[index].live_out || live_in != self.nodes[index].live_in {
                     self.nodes[index].live_out = live_out;
                     self.nodes[index].live_in = live_in;
                     changed = true;
@@ -406,7 +449,9 @@ struct Checker<'a> {
 }
 impl Checker<'_> {
     fn origin_overlaps(left: &LoanOrigin, right: &LoanOrigin) -> bool {
-        if left.source != right.source { return false; }
+        if left.source != right.source {
+            return false;
+        }
         match (&left.fields, &right.fields) {
             (Some(a), Some(b)) => a.iter().zip(b.iter()).all(|(x, y)| x == y),
             _ => true,
@@ -414,14 +459,17 @@ impl Checker<'_> {
     }
 
     fn loans_overlap(left: &Loan, right: &Loan) -> bool {
-        left.origins.iter().any(|a| right.origins.iter().any(|b| Self::origin_overlaps(a, b)))
+        left.origins
+            .iter()
+            .any(|a| right.origins.iter().any(|b| Self::origin_overlaps(a, b)))
     }
 
     fn loans_conflict(left: &Loan, right: &Loan) -> bool {
         left.origins.iter().any(|a| {
-            right.origins.iter().any(|b| {
-                Self::origin_overlaps(a, b) && (a.exclusive || b.exclusive)
-            })
+            right
+                .origins
+                .iter()
+                .any(|b| Self::origin_overlaps(a, b) && (a.exclusive || b.exclusive))
         })
     }
 
@@ -517,7 +565,11 @@ impl Checker<'_> {
         source: LocalId,
         action: &str,
     ) -> Result<(), String> {
-        if state.loans.values().any(|loan| loan.origins.iter().any(|origin| origin.source == source)) {
+        if state
+            .loans
+            .values()
+            .any(|loan| loan.origins.iter().any(|origin| origin.source == source))
+        {
             return Err(format!(
                 "cannot {action} '{}' while it is borrowed",
                 self.name(source)
@@ -542,7 +594,11 @@ impl Checker<'_> {
         action: &str,
     ) -> Result<(), String> {
         let requested = Loan::single(source, true, Some(fields));
-        if state.loans.values().any(|loan| Self::loans_overlap(loan, &requested)) {
+        if state
+            .loans
+            .values()
+            .any(|loan| Self::loans_overlap(loan, &requested))
+        {
             return Err(format!(
                 "cannot {action} a field of '{}' while that field or an overlapping place is borrowed",
                 self.name(source)
@@ -807,6 +863,12 @@ impl Checker<'_> {
                 }
                 Ok(None)
             }
+            ExprKind::Slice { value, start, end } => {
+                self.inspect(value, state, UseMode::Read)?;
+                self.inspect(start, state, UseMode::Read)?;
+                self.inspect(end, state, UseMode::Read)?;
+                Ok(None)
+            }
             ExprKind::MoveIndex(..) => Err("compiler bug: ownership pass was run twice".into()),
             ExprKind::Call(id, arguments) => {
                 let signature = self
@@ -985,7 +1047,10 @@ impl Checker<'_> {
         }
     }
     fn is_raw_pointer_local(&self, local: LocalId) -> bool {
-        matches!(self.types.kind(self.function.locals[local].ty), TypeKind::Pointer { .. })
+        matches!(
+            self.types.kind(self.function.locals[local].ty),
+            TypeKind::Pointer { .. }
+        )
     }
 
     fn record_loan(
@@ -1063,10 +1128,14 @@ impl Checker<'_> {
                     // this reference. No second alias may coexist.
                     self.inspect(value, state, UseMode::Consume)?;
                 }
-                Stmt::FieldSet { root, index, value, .. } => {
+                Stmt::FieldSet {
+                    root, index, value, ..
+                } => {
                     self.alive(state, *root)?;
                     self.ensure_projection_not_borrowed(state, *root, vec![*index], "mutate")?;
-                    if let TypeKind::Struct(struct_id) = self.types.kind(self.function.locals[*root].ty) {
+                    if let TypeKind::Struct(struct_id) =
+                        self.types.kind(self.function.locals[*root].ty)
+                    {
                         let field_ty = self.types.structs[struct_id].fields[*index].ty;
                         if owns_value(self.types, field_ty, self.explicit_drop) {
                             match state.fields.get(&(*root, *index)).copied().unwrap_or(Availability::Available) {
@@ -1074,7 +1143,9 @@ impl Checker<'_> {
                                 Availability::MaybeMoved => return Err(format!("cannot assign '{}.{}' because its initialization state differs across control-flow paths", self.name(*root), self.types.structs[struct_id].fields[*index].name)),
                                 Availability::Moved => {}
                             }
-                            state.fields.insert((*root, *index), Availability::Available);
+                            state
+                                .fields
+                                .insert((*root, *index), Availability::Available);
                         }
                     }
                     self.inspect(value, state, UseMode::Consume)?;
@@ -1126,9 +1197,11 @@ impl Checker<'_> {
                             let Some(returned_loan) = returned_loan.as_ref() else {
                                 return Err("cannot return borrowed reference without lifetime proof; the reference must be derived from a reference parameter".into());
                             };
-                            if let Some(origin) = returned_loan.origins.iter().find(
-                                |origin| !self.function.params.contains(&origin.source)
-                            ) {
+                            if let Some(origin) = returned_loan
+                                .origins
+                                .iter()
+                                .find(|origin| !self.function.params.contains(&origin.source))
+                            {
                                 return Err(format!(
                                     "cannot return reference to local '{}' (borrow would outlive owner)",
                                     self.name(origin.source)
@@ -1219,14 +1292,17 @@ impl Checker<'_> {
             // borrower was declared here are considered; references declared
             // by an enclosing block may still be used after this nested block.
             let live = &live_after[statement_index];
-            state.loans.retain(|borrower, _| {
-                !declared.contains(borrower) || live.contains(borrower)
-            });
+            state
+                .loans
+                .retain(|borrower, _| !declared.contains(borrower) || live.contains(borrower));
         }
         // A borrow may not escape its referent's lexical scope, even when
         // assigned into a reference local declared outside this block.
         for (&borrower, loan) in &state.loans {
-            if loan.origins.iter().any(|origin| declared.contains(&origin.source))
+            if loan
+                .origins
+                .iter()
+                .any(|origin| declared.contains(&origin.source))
                 && !declared.contains(&borrower)
                 && state.available[borrower] == Availability::Available
             {
@@ -1264,12 +1340,29 @@ impl Checker<'_> {
                 ));
             }
         }
-        let field_keys: HashSet<(LocalId, usize)> = before.fields.keys().chain(after.fields.keys()).copied().collect();
+        let field_keys: HashSet<(LocalId, usize)> = before
+            .fields
+            .keys()
+            .chain(after.fields.keys())
+            .copied()
+            .collect();
         for (root, field) in field_keys {
-            let first = before.fields.get(&(root, field)).copied().unwrap_or(Availability::Available);
-            let last = after.fields.get(&(root, field)).copied().unwrap_or(Availability::Available);
+            let first = before
+                .fields
+                .get(&(root, field))
+                .copied()
+                .unwrap_or(Availability::Available);
+            let last = after
+                .fields
+                .get(&(root, field))
+                .copied()
+                .unwrap_or(Availability::Available);
             if first == Availability::Available && last != Availability::Available {
-                return Err(format!("field '{}.{}' is moved in a loop; reinitialize it before the next iteration", self.name(root), field));
+                return Err(format!(
+                    "field '{}.{}' is moved in a loop; reinitialize it before the next iteration",
+                    self.name(root),
+                    field
+                ));
             }
         }
         for ((root, slot), first) in &before.slots {
@@ -1303,46 +1396,81 @@ fn collect_stmt_locals(stmt: &Stmt, out: &mut HashSet<LocalId>) {
             out.insert(*root);
             collect_locals(value, out);
         }
-        Stmt::If { condition, then_body, else_body } => {
-            collect_locals(condition,out);
-            for s in then_body { collect_stmt_locals(s,out); }
-            if let Some(body)=else_body { for s in body {collect_stmt_locals(s,out);} }
+        Stmt::If {
+            condition,
+            then_body,
+            else_body,
+        } => {
+            collect_locals(condition, out);
+            for s in then_body {
+                collect_stmt_locals(s, out);
+            }
+            if let Some(body) = else_body {
+                for s in body {
+                    collect_stmt_locals(s, out);
+                }
+            }
         }
         Stmt::While { condition, body } => {
-            collect_locals(condition,out);
-            for s in body {collect_stmt_locals(s,out);}
+            collect_locals(condition, out);
+            for s in body {
+                collect_stmt_locals(s, out);
+            }
         }
-        Stmt::For { start,end,body,.. } => {
-            collect_locals(start,out); collect_locals(end,out);
-            for s in body {collect_stmt_locals(s,out);}
+        Stmt::For {
+            start, end, body, ..
+        } => {
+            collect_locals(start, out);
+            collect_locals(end, out);
+            for s in body {
+                collect_stmt_locals(s, out);
+            }
         }
         Stmt::Loop(body) | Stmt::Unsafe(body) => {
-            for s in body {collect_stmt_locals(s,out);}
+            for s in body {
+                collect_stmt_locals(s, out);
+            }
         }
         _ => {}
     }
 }
 fn collect_locals(expr: &Expr, out: &mut HashSet<LocalId>) {
     match &expr.kind {
-        ExprKind::If { condition, then_body, else_body, result } => {
+        ExprKind::If {
+            condition,
+            then_body,
+            else_body,
+            result,
+        } => {
             collect_locals(condition, out);
-            if let Some(local) = result { out.insert(*local); }
+            if let Some(local) = result {
+                out.insert(*local);
+            }
             for stmt in then_body.iter().chain(else_body) {
                 collect_stmt_locals(stmt, out);
             }
         }
         ExprKind::Block { body, result } => {
-            if let Some(local) = result { out.insert(*local); }
-            for stmt in body { collect_stmt_locals(stmt, out); }
+            if let Some(local) = result {
+                out.insert(*local);
+            }
+            for stmt in body {
+                collect_stmt_locals(stmt, out);
+            }
         }
-        ExprKind::Local(id) | ExprKind::MoveLocal(id)
+        ExprKind::Local(id)
+        | ExprKind::MoveLocal(id)
         | ExprKind::DropArray { root: id, .. }
         | ExprKind::DropStruct { root: id, .. }
-        | ExprKind::MoveField { root: id, .. } => { out.insert(*id); }
+        | ExprKind::MoveField { root: id, .. } => {
+            out.insert(*id);
+        }
         ExprKind::AddressOf { place, .. } => {
             out.insert(place.root);
             for projection in &place.projections {
-                if let PlaceProjection::Index(index) = projection { collect_locals(index, out); }
+                if let PlaceProjection::Index(index) = projection {
+                    collect_locals(index, out);
+                }
             }
         }
         ExprKind::DynObjectRef { value, .. } => collect_locals(value, out),
@@ -1381,7 +1509,11 @@ pub fn check(program: &mut hir::Program) -> Result<(), String> {
 pub fn check_all_errors(program: &mut hir::Program) -> Result<(), Vec<String>> {
     let mut errors = Vec::new();
     check_impl(program, Some(&mut errors)).map_err(|error| {
-        if errors.is_empty() { vec![error] } else { errors }
+        if errors.is_empty() {
+            vec![error]
+        } else {
+            errors
+        }
     })
 }
 fn check_impl(
@@ -1416,15 +1548,24 @@ fn check_impl(
             state.available[*parameter] = Availability::Available;
         }
         let result = checker.visit_block(&mut body, &mut state).map_err(|error| {
-            format!("{error}\n  = ownership: in function '{}'", checker.function.name)
+            format!(
+                "{error}\n  = ownership: in function '{}'",
+                checker.function.name
+            )
         });
         drop(checker);
         function.body = body;
         if let Err(error) = result {
             if let Some(errors) = collected.as_deref_mut() {
-                if errors.len() < 64 { errors.push(error); }
-                if errors.len() >= 64 { break; }
-            } else { return Err(error); }
+                if errors.len() < 64 {
+                    errors.push(error);
+                }
+                if errors.len() >= 64 {
+                    break;
+                }
+            } else {
+                return Err(error);
+            }
         }
     }
     if let Some(errors) = collected {
@@ -1445,9 +1586,21 @@ mod loan_join_tests {
             name: "join_test".into(),
             params: vec![],
             locals: vec![
-                hir::Local { name: "left".into(), ty: types.unit(), mutable: true },
-                hir::Local { name: "right".into(), ty: types.unit(), mutable: true },
-                hir::Local { name: "reference".into(), ty: types.unit(), mutable: true },
+                hir::Local {
+                    name: "left".into(),
+                    ty: types.unit(),
+                    mutable: true,
+                },
+                hir::Local {
+                    name: "right".into(),
+                    ty: types.unit(),
+                    mutable: true,
+                },
+                hir::Local {
+                    name: "reference".into(),
+                    ty: types.unit(),
+                    mutable: true,
+                },
             ],
             result: types.unit(),
             body: vec![],
@@ -1465,7 +1618,9 @@ mod loan_join_tests {
             slots: HashMap::new(),
             fields: HashMap::new(),
         };
-        state.loans.insert(borrower, Loan::single(source, true, None));
+        state
+            .loans
+            .insert(borrower, Loan::single(source, true, None));
         state
     }
 
@@ -1494,20 +1649,34 @@ mod loan_join_tests {
     fn mutation_of_sibling_field_is_allowed_while_other_field_is_borrowed() {
         let (types, function) = checker();
         let explicit_drop = HashSet::new();
-        let checker = Checker { types: &types, function: &function, signatures: &[], explicit_drop: &explicit_drop };
+        let checker = Checker {
+            types: &types,
+            function: &function,
+            signatures: &[],
+            explicit_drop: &explicit_drop,
+        };
         let mut state = state_with_loan(2, 0);
         state.loans.get_mut(&2).unwrap().origins[0].fields = Some(vec![0]);
-        assert!(checker.ensure_projection_not_borrowed(&state, 0, vec![1], "mutate").is_ok());
+        assert!(checker
+            .ensure_projection_not_borrowed(&state, 0, vec![1], "mutate")
+            .is_ok());
     }
 
     #[test]
     fn mutation_of_borrowed_field_is_rejected() {
         let (types, function) = checker();
         let explicit_drop = HashSet::new();
-        let checker = Checker { types: &types, function: &function, signatures: &[], explicit_drop: &explicit_drop };
+        let checker = Checker {
+            types: &types,
+            function: &function,
+            signatures: &[],
+            explicit_drop: &explicit_drop,
+        };
         let mut state = state_with_loan(2, 0);
         state.loans.get_mut(&2).unwrap().origins[0].fields = Some(vec![0, 1]);
-        let error = checker.ensure_projection_not_borrowed(&state, 0, vec![0], "mutate").unwrap_err();
+        let error = checker
+            .ensure_projection_not_borrowed(&state, 0, vec![0], "mutate")
+            .unwrap_err();
         assert!(error.contains("overlapping place"), "{error}");
     }
 
@@ -1515,9 +1684,16 @@ mod loan_join_tests {
     fn whole_object_borrow_conflicts_with_every_field_mutation() {
         let (types, function) = checker();
         let explicit_drop = HashSet::new();
-        let checker = Checker { types: &types, function: &function, signatures: &[], explicit_drop: &explicit_drop };
+        let checker = Checker {
+            types: &types,
+            function: &function,
+            signatures: &[],
+            explicit_drop: &explicit_drop,
+        };
         let state = state_with_loan(2, 0);
-        let error = checker.ensure_projection_not_borrowed(&state, 0, vec![1], "mutate").unwrap_err();
+        let error = checker
+            .ensure_projection_not_borrowed(&state, 0, vec![1], "mutate")
+            .unwrap_err();
         assert!(error.contains("overlapping place"), "{error}");
     }
 
@@ -1525,7 +1701,12 @@ mod loan_join_tests {
     fn branch_join_preserves_identical_loan_provenance() {
         let (types, function) = checker();
         let explicit_drop = HashSet::new();
-        let checker = Checker { types: &types, function: &function, signatures: &[], explicit_drop: &explicit_drop };
+        let checker = Checker {
+            types: &types,
+            function: &function,
+            signatures: &[],
+            explicit_drop: &explicit_drop,
+        };
         let left = state_with_loan(2, 0);
         let right = state_with_loan(2, 0);
         let mut joined = left.clone();
@@ -1537,7 +1718,12 @@ mod loan_join_tests {
     fn branch_join_preserves_all_possible_loan_origins() {
         let (types, function) = checker();
         let explicit_drop = HashSet::new();
-        let checker = Checker { types: &types, function: &function, signatures: &[], explicit_drop: &explicit_drop };
+        let checker = Checker {
+            types: &types,
+            function: &function,
+            signatures: &[],
+            explicit_drop: &explicit_drop,
+        };
         let left = state_with_loan(2, 0);
         let right = state_with_loan(2, 1);
         let mut joined = left.clone();
@@ -1552,22 +1738,38 @@ mod loan_join_tests {
     fn joined_loan_conflicts_with_every_possible_origin() {
         let (types, function) = checker();
         let explicit_drop = HashSet::new();
-        let checker = Checker { types: &types, function: &function, signatures: &[], explicit_drop: &explicit_drop };
+        let checker = Checker {
+            types: &types,
+            function: &function,
+            signatures: &[],
+            explicit_drop: &explicit_drop,
+        };
         let left = state_with_loan(2, 0);
         let right = state_with_loan(2, 1);
         let mut joined = left.clone();
         checker.merge_loans(&mut joined, &left, &right).unwrap();
         let borrow_first = Loan::single(0, true, None);
         let borrow_second = Loan::single(1, true, None);
-        assert!(Checker::loans_overlap(joined.loans.get(&2).unwrap(), &borrow_first));
-        assert!(Checker::loans_overlap(joined.loans.get(&2).unwrap(), &borrow_second));
+        assert!(Checker::loans_overlap(
+            joined.loans.get(&2).unwrap(),
+            &borrow_first
+        ));
+        assert!(Checker::loans_overlap(
+            joined.loans.get(&2).unwrap(),
+            &borrow_second
+        ));
     }
 
     #[test]
     fn mutation_is_blocked_for_each_origin_after_a_branch_join() {
         let (types, function) = checker();
         let explicit_drop = HashSet::new();
-        let checker = Checker { types: &types, function: &function, signatures: &[], explicit_drop: &explicit_drop };
+        let checker = Checker {
+            types: &types,
+            function: &function,
+            signatures: &[],
+            explicit_drop: &explicit_drop,
+        };
         let left = state_with_loan(2, 0);
         let right = state_with_loan(2, 1);
         let mut joined = left.clone();
@@ -1579,7 +1781,11 @@ mod loan_join_tests {
     #[test]
     fn shared_origin_does_not_inherit_exclusivity_from_an_unrelated_origin() {
         let mut mixed = Loan::single(0, false, None);
-        mixed.insert_origin(LoanOrigin { source: 1, exclusive: true, fields: None });
+        mixed.insert_origin(LoanOrigin {
+            source: 1,
+            exclusive: true,
+            fields: None,
+        });
         let shared_on_first = Loan::single(0, false, None);
         assert!(!Checker::loans_conflict(&mixed, &shared_on_first));
         let exclusive_on_second = Loan::single(1, false, None);
@@ -1642,7 +1848,12 @@ mod loan_join_tests {
     fn branch_join_rejects_loan_present_on_only_one_path() {
         let (types, function) = checker();
         let explicit_drop = HashSet::new();
-        let checker = Checker { types: &types, function: &function, signatures: &[], explicit_drop: &explicit_drop };
+        let checker = Checker {
+            types: &types,
+            function: &function,
+            signatures: &[],
+            explicit_drop: &explicit_drop,
+        };
         let left = state_with_loan(2, 0);
         let right = State {
             available: vec![Availability::Available; 3],
@@ -1692,9 +1903,15 @@ mod loan_join_tests {
         let body = vec![
             Stmt::Set {
                 local: 2,
-                value: Expr { kind: ExprKind::Int(9), ty: 0 },
+                value: Expr {
+                    kind: ExprKind::Int(9),
+                    ty: 0,
+                },
             },
-            Stmt::Expr(Expr { kind: ExprKind::Local(2), ty: 0 }),
+            Stmt::Expr(Expr {
+                kind: ExprKind::Local(2),
+                ty: 0,
+            }),
         ];
         let cfg = OwnershipCfg::from_block(&body);
         let first = cfg.root_nodes[0];
@@ -1707,9 +1924,15 @@ mod loan_join_tests {
         let body = vec![
             Stmt::Set {
                 local: 2,
-                value: Expr { kind: ExprKind::Local(1), ty: 0 },
+                value: Expr {
+                    kind: ExprKind::Local(1),
+                    ty: 0,
+                },
             },
-            Stmt::Expr(Expr { kind: ExprKind::Local(2), ty: 0 }),
+            Stmt::Expr(Expr {
+                kind: ExprKind::Local(2),
+                ty: 0,
+            }),
         ];
         let cfg = OwnershipCfg::from_block(&body);
         let first = cfg.root_nodes[0];
@@ -1721,13 +1944,20 @@ mod loan_join_tests {
 
     #[test]
     fn cfg_liveness_unions_branch_uses_but_expires_them_after_the_join() {
-        let body = vec![
-            Stmt::If {
-                condition: Expr { kind: ExprKind::Bool(true), ty: 0 },
-                then_body: vec![Stmt::Expr(Expr { kind: ExprKind::Local(1), ty: 0 })],
-                else_body: Some(vec![Stmt::Expr(Expr { kind: ExprKind::Local(2), ty: 0 })]),
+        let body = vec![Stmt::If {
+            condition: Expr {
+                kind: ExprKind::Bool(true),
+                ty: 0,
             },
-        ];
+            then_body: vec![Stmt::Expr(Expr {
+                kind: ExprKind::Local(1),
+                ty: 0,
+            })],
+            else_body: Some(vec![Stmt::Expr(Expr {
+                kind: ExprKind::Local(2),
+                ty: 0,
+            })]),
+        }];
         let cfg = OwnershipCfg::from_block(&body);
         let live_after = cfg.root_live_after();
         assert!(!live_after[0].contains(&1));
@@ -1738,11 +1968,17 @@ mod loan_join_tests {
     fn cfg_liveness_keeps_value_used_after_branch_join() {
         let body = vec![
             Stmt::If {
-                condition: Expr { kind: ExprKind::Bool(true), ty: 0 },
+                condition: Expr {
+                    kind: ExprKind::Bool(true),
+                    ty: 0,
+                },
                 then_body: vec![],
                 else_body: Some(vec![]),
             },
-            Stmt::Expr(Expr { kind: ExprKind::Local(2), ty: 0 }),
+            Stmt::Expr(Expr {
+                kind: ExprKind::Local(2),
+                ty: 0,
+            }),
         ];
         let cfg = OwnershipCfg::from_block(&body);
         let live_after = cfg.root_live_after();
@@ -1753,10 +1989,16 @@ mod loan_join_tests {
     fn cfg_liveness_keeps_deferred_references_alive_until_scope_exit() {
         let body = vec![
             Stmt::Defer {
-                expr: Expr { kind: ExprKind::Local(2), ty: 0 },
+                expr: Expr {
+                    kind: ExprKind::Local(2),
+                    ty: 0,
+                },
                 owner: None,
             },
-            Stmt::Expr(Expr { kind: ExprKind::Int(0), ty: 0 }),
+            Stmt::Expr(Expr {
+                kind: ExprKind::Int(0),
+                ty: 0,
+            }),
         ];
         let cfg = OwnershipCfg::from_block(&body);
         let live_after = cfg.root_live_after();
@@ -1765,15 +2007,18 @@ mod loan_join_tests {
 
     #[test]
     fn cfg_liveness_reaches_fixed_point_through_loop_backedge() {
-        let body = vec![
-            Stmt::While {
-                condition: Expr { kind: ExprKind::Bool(true), ty: 0 },
-                body: vec![Stmt::Expr(Expr { kind: ExprKind::Local(1), ty: 0 })],
+        let body = vec![Stmt::While {
+            condition: Expr {
+                kind: ExprKind::Bool(true),
+                ty: 0,
             },
-        ];
+            body: vec![Stmt::Expr(Expr {
+                kind: ExprKind::Local(1),
+                ty: 0,
+            })],
+        }];
         let cfg = OwnershipCfg::from_block(&body);
         let live = &cfg.nodes[cfg.root_nodes[0]].live_out;
         assert!(live.contains(&1));
     }
-
 }

@@ -1,0 +1,11 @@
+use std::memory::unique::{UniquePtr,unique_new};
+
+pub class Box<T> { owner: UniquePtr<T> }
+impl<T> Box<T> {
+    static fn new(value: T) -> Self { return new Box<T> { owner: unique_new(value) }; }
+    [[unsafe]] fn as_ptr(self: &Box<T>) -> *mut T { unsafe { return self.owner.as_ptr(); } }
+    fn get(self: &Box<T>) -> &T { unsafe { return &*self.owner.as_ptr(); } }
+    fn get_mut(self: &mut Box<T>) -> &mut T { unsafe { return &mut *self.owner.as_ptr(); } }
+    fn into_inner(self: Box<T>) -> T { unsafe { return self.owner.read(); } }
+    fn drop(self: Box<T>) -> () { self.owner.drop(); return; }
+}

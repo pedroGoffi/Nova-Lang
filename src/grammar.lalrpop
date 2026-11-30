@@ -26,7 +26,7 @@ Item: Item = {
 UnpublishedItem: Item = {
     // Typed annotations are compile-time schemas. They reuse Struct/Field in
     // the source AST and are consumed before semantic lowering.
-    "annotation" <name:Ident> "(" <params:Comma<Param>> ")" <targets:("on" <Comma<AnnotationTarget>>)?> ";"
+    "annotation" <name:Ident> <params:AnnotationParamList> <targets:("on" <NonEmptyComma<AnnotationTarget>> )?> ";"
         => Item::Struct(Struct {
             name, generics:vec![], concept_bounds:vec![],
             fields:params.into_iter().map(|p| Field {
@@ -45,9 +45,9 @@ UnpublishedItem: Item = {
     // Rust-style declarative rules: first matching AST fragment arm wins.
     "macro_rules" "!" <name:MemberIdent> "{" <arms:MacroArmRule*> "}"
         => Item::Macro(MacroDef { name, arms }),
-    "macro" <name:Ident> "(" <params:Comma<MacroParamDef>> ")" "=>" <body:Expr> ";"
+    "macro" <name:Ident> <params:MacroParamList> "=>" <body:Expr> ";"
         => Item::Macro(MacroDef { name, arms: vec![MacroArm {params,body:MacroBody::Expression(body)}] }),
-    "macro" <name:Ident> "(" <params:Comma<MacroParamDef>> ")" "=>" <body:Block>
+    "macro" <name:Ident> <params:MacroParamList> "=>" <body:Block>
         => Item::Macro(MacroDef { name, arms: vec![MacroArm {params,body:MacroBody::Statements(body)}] }),
     // These are module-level values, not mutable static storage. They are
     // evaluated at compile time and substituted before HIR/LLVM lowering.
@@ -55,6 +55,22 @@ UnpublishedItem: Item = {
         => Item::CompileTimeConst(CompileTimeConst { name, ty, value }),
     "const" <name:Ident> ":" <ty:Type> "=" <value:Expr> ";"
         => Item::CompileTimeConst(CompileTimeConst { name, ty, value }),
+    // Runtime globals use ordinary `let` syntax at module scope. They enter
+    // semantic lowering as compiler-marked zero-argument functions so all
+    // existing AST transformations can preserve and qualify them normally.
+    "let" <mutability:"mut"?> <name:Ident> <ty:(":" <Type>)?> "=" <value:Expr> ";"
+        => Item::Function(Function {
+            mode:FunctionMode::Normal,
+            name,
+            generics:vec![], concept_bounds:vec![], params:vec![], variadic:false,
+            result:ty.unwrap_or_else(|| TypeRef::Named("auto".into())),
+            body:vec![Stmt::Return(Some(value))],
+            is_virtual:false, is_override:false,
+            attributes:vec![Attribute {
+                name: if mutability.is_some() { "__nova_global_mut".into() } else { "__nova_global".into() },
+                args:vec![],
+            }],
+        }),
     "typedef" <name:Ident> "=" <target:Type> ";" => Item::TypeAlias(TypeAlias { name, target }),
     "static_assert" "(" <predicate:ConceptOr> ")" ";" => Item::ConceptAssert(predicate),
     "concept" <name:Ident> "<" <generics:NonEmptyComma<Ident>> ">" "=" <predicate:ConceptOr> ";"
@@ -68,21 +84,21 @@ UnpublishedItem: Item = {
     <f:Function> => Item::Function(f),
     <f:ExternFunction> => Item::Extern(f),
     "namespace" <name:MemberIdent> "{" <items:Item*> "}" => Item::Namespace {name,items},
-    "impl" <generic_info:GenericHeader?> <target:Type> <where_bounds:WhereConcepts> "{" <associated_types:AssociatedTypeBinding*> <methods:Method*> "}"
+    "impl" <generic_info:GenericHeader?> <target:Type> <where_bounds:WhereClause?> "{" <associated_types:AssociatedTypeBinding*> <methods:Method*> "}"
         => {
             let (generics,bounds)=generic_info.unwrap_or_default();
             Item::Impl(Impl {generics,trait_name:None,target,associated_types,
                 methods:methods.into_iter().map(|mut m| {
-                    let mut constraints=bounds.clone();constraints.extend(where_bounds.clone());
+                    let mut constraints=bounds.clone();constraints.extend(where_bounds.clone().unwrap_or_default());
                     constraints.extend(m.concept_bounds);m.concept_bounds=constraints;m
                 }).collect()})
         },
-    "impl" <generic_info:GenericHeader?> <trait_name:Path> "for" <target:Type> <where_bounds:WhereConcepts> "{" <associated_types:AssociatedTypeBinding*> <methods:Method*> "}"
+    "impl" <generic_info:GenericHeader?> <trait_name:Path> "for" <target:Type> <where_bounds:WhereClause?> "{" <associated_types:AssociatedTypeBinding*> <methods:Method*> "}"
         => {
             let (generics,bounds)=generic_info.unwrap_or_default();
             Item::Impl(Impl {generics,trait_name:Some(trait_name),target,associated_types,
                 methods:methods.into_iter().map(|mut m| {
-                    let mut constraints=bounds.clone();constraints.extend(where_bounds.clone());
+                    let mut constraints=bounds.clone();constraints.extend(where_bounds.clone().unwrap_or_default());
                     constraints.extend(m.concept_bounds);m.concept_bounds=constraints;m
                 }).collect()})
         },
@@ -92,7 +108,8 @@ UnpublishedItem: Item = {
     // keep their existing meaning: `use module::Name;`.
     "use" <name:Ident> "=" <target:Type> ";"
         => Item::TypeAlias(TypeAlias {name, target}),
-    "use" <at:@L> <path:UsePath> ";" => Item::Use {path,at},
+    "use" <at:@L> <path:UseTree> <alias:("as" <Ident>)?> ";"
+        => Item::Use { path, alias, at },
 };
 AnnotationTarget: String = {
     "struct" => "struct".into(),
@@ -116,10 +133,14 @@ TraitDef: Trait = {
 // Arms are parsed directly as AST fragments, never token-string substitutions.
 // The terminator is explicit (as accepted by Rust macro_rules! definitions).
 MacroArmRule: MacroArm = {
-    "(" <params:Comma<MacroParamDef>> ")" "=>" <body:Expr> ";"
+    <params:MacroParamList> "=>" <body:Expr> ";"
         => MacroArm {params,body:MacroBody::Expression(body)},
-    "(" <params:Comma<MacroParamDef>> ")" "=>" <body:Block> ";"
+    <params:MacroParamList> "=>" <body:Block> ";"
         => MacroArm {params,body:MacroBody::Statements(body)},
+};
+MacroParamList: Vec<MacroParam> = {
+    "(" ")" => vec![],
+    "(" <params:NonEmptyComma<MacroParamDef>> ")" => params,
 };
 MacroParamDef: MacroParam = {
     "$" "(" <param:MacroSingleParam> ")" "," "*"
@@ -155,16 +176,21 @@ TraitRestrictionRule: TraitRestriction = {
     "<" <type_parameter:Ident> "in" <permitted_types:NonEmptyComma<Type>> ">"
         => TraitRestriction { type_parameter, permitted_types },
 };
+#[inline]
 TraitParents: Vec<String> = {
-    "extends" <parents:Comma<Path>> => parents,
+    "extends" <parents:NonEmptyComma<Path>> => parents,
     => vec![],
 };
 AssociatedTypeDecl: String = {"type" <name:Ident> ";" => name};
 AssociatedTypeBinding: (String,TypeRef) = {"type" <name:Ident> "=" <ty:Type> ";" => (name,ty)};
 TraitMethodRule: TraitMethod = {
-    "fn" <name:FunctionName> "(" <params:Comma<Param>> ")" "->" <result:Type> ";"
+    "pub" "fn" <name:FunctionName> <params:PlainParamList> "->" <result:Type> ";"
         => TraitMethod {name, params, result, default_body: None},
-    "fn" <name:FunctionName> "(" <params:Comma<Param>> ")" "->" <result:Type> <body:Block>
+    "pub" "fn" <name:FunctionName> <params:PlainParamList> "->" <result:Type> <body:Block>
+        => TraitMethod {name, params, result, default_body: Some(body)},
+    "fn" <name:FunctionName> <params:PlainParamList> "->" <result:Type> ";"
+        => TraitMethod {name, params, result, default_body: None},
+    "fn" <name:FunctionName> <params:PlainParamList> "->" <result:Type> <body:Block>
         => TraitMethod {name, params, result, default_body: Some(body)},
 };
 AttributeName: String = {
@@ -185,6 +211,7 @@ AttributeName: String = {
 // protocol names (notably `next`) are reserved as expression prefixes, so
 // they cannot be parsed through Path/Ident. Accept them contextually here,
 // without broadening Ident and reintroducing LALRPOP ambiguities.
+#[inline]
 MetaAttributeArgument: String = {
     "async" => "async".into(),
     "struct" => "struct".into(),
@@ -197,6 +224,7 @@ MetaAttributeArgument: String = {
 };
 // Keep this list consistent with reserved member names in MemberIdent when
 // they are also valid metadata values, e.g. #[meta_protocol(advance, next)].
+#[inline]
 MetaReservedArgument: String = {
     "next" => "next".into(),
     "finished" => "finished".into(),
@@ -227,23 +255,30 @@ AnnotationArgument: String = {
 // different, and a nested Path here can compete with the following field Type.
 AnnotationName: String = {
     <name:AttributeName> => name,
-    <name:AttributeName> "::" <tail:AnnotationNameTail> => format!("{name}::{tail}"),
-};
-AnnotationNameTail: String = {
-    <name:MemberIdent> => name,
-    <name:MemberIdent> "::" <tail:AnnotationNameTail> => format!("{name}::{tail}"),
+    <prefix:AnnotationName> "::" <name:MemberIdent> => format!("{prefix}::{name}"),
 };
 Attribute: Attribute = {
     // Declarative `@Service`, `@Int(min = 10, max = 20)` annotations.
     // One production for marker and parameterized annotations: this avoids
     // multiplying item/method/field parser states for identical @ prefixes.
-    "@" <name:AnnotationName> <args:("(" <Comma<AnnotationArgument>> ")")?>
+    "@" <name:AnnotationName> <args:AnnotationArgs?>
         => Attribute {name,args:args.unwrap_or_default()},
     // Struct derives and legacy attributes.
-    "#" "[" <name:AttributeName> "(" <args:Comma<MetaAttributeArgument>> ")" "]" => Attribute { name, args },
+    "#" "[" <name:AttributeName> <args:MetaAttributeArgs> "]" => Attribute { name, args },
     // Marker attributes on functions (also accepted in Rust-style notation).
     "#" "[" <name:AttributeName> "]" => Attribute { name, args: vec![] },
-    "[" "[" <name:AttributeName> "]" "]" => Attribute { name, args: vec![] },
+    // The legacy spelling is currently used only for `unsafe`. Accepting an
+    // arbitrary identifier here makes `[[T]]` indistinguishable from a nested
+    // slice type, so keep this legacy form intentionally closed.
+    "[" "[" "unsafe" "]" "]" => Attribute { name:"unsafe".into(), args: vec![] },
+};
+AnnotationArgs: Vec<String> = {
+    "(" ")" => vec![],
+    "(" <args:NonEmptyComma<AnnotationArgument>> ")" => args,
+};
+MetaAttributeArgs: Vec<String> = {
+    "(" ")" => vec![],
+    "(" <args:NonEmptyComma<MetaAttributeArgument>> ")" => args,
 };
 // Concepts form a separate compile-time predicate grammar: they never become
 // runtime expressions. This keeps constraints out of the LLVM ABI.
@@ -257,7 +292,7 @@ ConceptAnd: ConceptExpr = {
 };
 ConceptUnary: ConceptExpr = {
     "!" <inner:ConceptUnary> => ConceptExpr::Not(Box::new(inner)),
-    "requires" "(" <variables:Comma<RequireParam>> ")" "{" <rules:RequireRule*> "}"
+    "requires" "(" <variables:RequireParamList> ")" "{" <rules:RequireRule*> "}"
         => ConceptExpr::Requires {variables,rules},
     "(" <inner:ConceptOr> ")" => inner,
     "true" => ConceptExpr::Literal(true),
@@ -273,6 +308,12 @@ ConceptArgument: TypeRef = {
     "new" => TypeRef::Named("new".into()),
     "get" => TypeRef::Named("get".into()),
     Type,
+};
+RequireParamList: Vec<(String,TypeRef)> = {
+    => vec![],
+    <head:RequireParam> <tail:("," <RequireParam>)*> => {
+        let mut values=vec![head]; values.extend(tail); values
+    },
 };
 RequireParam: (String,TypeRef) = {
     <ty:Type> <variable:Ident> => (variable,ty),
@@ -304,8 +345,15 @@ ConceptUse: ConceptBound = {
     <name:Path> "<" <args:NonEmptyComma<Type>> ">" => ConceptBound{name,args},
 };
 WhereConcepts: Vec<ConceptBound> = {
-    "where" <bounds:Comma<ConceptUse>> => bounds,
+    "where" <bounds:NonEmptyComma<ConceptUse>> => bounds,
     => vec![],
+};
+WhereClause: Vec<ConceptBound> = {
+    "where" <bounds:NonEmptyComma<ConceptUse>> => bounds,
+};
+FunctionClauses: (Option<Vec<String>>,Vec<ConceptBound>) = {
+    <effects:EffectRequirements> <bounds:WhereClause?> => (Some(effects),bounds.unwrap_or_default()),
+    <bounds:WhereClause> => (None,bounds),
 };
 GenericBoundParam: (String,Option<String>) = {
     <parameter:Ident> ":" <constraint:Path> => (parameter,Some(constraint)),
@@ -351,18 +399,29 @@ Generics: Vec<String> = {
 };
 // `with Trait1, Trait2` is Nova syntax for #[capabilities(...)]. Both
 // forms enter the same compile-time validation path; no LLVM flags exist.
+#[inline]
 CapabilityClause: Vec<String> = {
-    "with" <traits:Comma<Path>> => traits,
+    "with" <traits:NonEmptyComma<Path>> => traits,
 };
 StructDef: Struct = {
-    "struct" <header:TypeDeclName> <flags:CapabilityClause?> <parent:Parent?> "{" <fields:Comma<Field>> "}"
+    "struct" <header:TypeDeclName> <flags:CapabilityClause?> <parent:Parent?> "{" <fields:FieldList> "}"
         => Struct { name:header.0, generics:header.1, concept_bounds:header.2, fields,
             attributes:flags.map(|args|vec![Attribute{name:"capabilities".into(),args}]).unwrap_or_default(),
             is_class: false, parent },
-    "class" <header:TypeDeclName> <flags:CapabilityClause?> <parent:Parent?> "{" <fields:Comma<Field>> "}"
+    "class" <header:TypeDeclName> <flags:CapabilityClause?> <parent:Parent?> "{" <fields:FieldList> "}"
         => Struct { name:header.0, generics:header.1, concept_bounds:header.2, fields,
             attributes:flags.map(|args|vec![Attribute{name:"capabilities".into(),args}]).unwrap_or_default(),
             is_class: true, parent },
+};
+FieldList: Vec<Field> = {
+    <fields:(Field ",")*> <last:Field?> => {
+        let mut fields = fields
+            .into_iter()
+            .map(|(field, _comma)| field)
+            .collect::<Vec<_>>();
+        if let Some(last) = last { fields.push(last); }
+        fields
+    },
 };
 Parent: TypeRef = { ":" <base:Type> => base };
 
@@ -388,7 +447,7 @@ OperatorToken: String = {
     ">>" => "shift_right".into(),
 };
 OperatorMethod: Function = {
-    "operator" <key:OperatorToken> "(" <params:Comma<FnParam>> ")" "->" <result:Type> <body:Block>
+    "operator" <key:OperatorToken> <params:FnParamList> "->" <result:Type> <body:Block>
         => {
             let variadic=params.last().map(|(_,v)|*v).unwrap_or(false);
             let params=params.into_iter().map(|(mut p,v)| {
@@ -403,12 +462,25 @@ OperatorMethod: Function = {
 
 // Modifiers apply only to methods. `override` requires a virtual ancestor.
 Method: Function = {
+    "pub" <annotations:Attribute*> "static" <f:Function> => Function { attributes: {
+        let mut attrs=f.attributes.clone();
+        attrs.extend(annotations);
+        attrs.push(Attribute {name:"static".into(),args:vec![]});
+        attrs.push(Attribute {name:"__public".into(),args:vec![]});
+        attrs
+    }, ..f },
     // Method-level visibility. Kept as an AST attribute so module/package
     // export processing can distinguish public methods from private methods.
     "pub" <f:Function> => {
         let mut attributes = f.attributes.clone();
         attributes.push(Attribute { name:"__public".into(), args:vec![] });
         Function { attributes, ..f }
+    },
+    <attributes:Attribute+> "pub" <f:FunctionBase> => {
+        let mut merged = f.attributes.clone();
+        merged.extend(attributes);
+        merged.push(Attribute { name:"__public".into(), args:vec![] });
+        Function { attributes:merged, ..f }
     },
     // Read-only computed property. It is an ordinary Nova method, so the
     // compiler does not create a hidden field, vtable or runtime descriptor.
@@ -438,23 +510,38 @@ Method: Function = {
     Function,
 };
 EnumDef: Enum = {
-    "enum" <header:TypeDeclName> "{" <variants:Comma<Variant>> "}"
+    "enum" <header:TypeDeclName> "{" "}"
+        => Enum { name:header.0, generics:header.1, concept_bounds:header.2, variants:vec![], attributes: vec![] },
+    "enum" <header:TypeDeclName> "{" <variants:NonEmptyComma<Variant>> "}"
         => Enum { name:header.0, generics:header.1, concept_bounds:header.2, variants, attributes: vec![] },
 };
 Variant: Variant = {
-    <name:Ident> "(" <payload:Comma<Type>> ")" => Variant { name, payload },
-    <name:Ident> => Variant {name,payload:vec![]},
+    <name:Ident> <payload:VariantPayload> => Variant { name, payload },
+};
+
+#[inline]
+VariantPayload: Vec<TypeRef> = {
+    "(" <payload:Comma<Type>> ")" => payload,
+    => vec![],
 };
 // The next '(' after @Name belongs to annotation arguments. Previously it
 // could instead begin the unit type '()' of the field, making @Name() locally
 // ambiguous. Separate undecorated fields (which still accept the unit type)
 // from decorated fields. Decorated unit fields may use an alias such as Unit.
 Field: Field = {
-    <name:MemberIdent> ":" <ty:Type> "=" <default:Expr>
+    "pub" <name:MemberIdent> ":" <ty:Type> "=" <default:Atom>
+        => Field {name,ty,default:Some(default),attributes:vec![Attribute {name:"__public".into(),args:vec![]}]},
+    "pub" <name:MemberIdent> ":" <ty:Type>
+        => Field {name,ty,default:None,attributes:vec![Attribute {name:"__public".into(),args:vec![]}]},
+    <attributes:Attribute+> "pub" <name:MemberIdent> ":" <ty:AnnotatedFieldType> "=" <default:Atom>
+        => { let mut attributes=attributes; attributes.push(Attribute {name:"__public".into(),args:vec![]}); Field {name,ty,default:Some(default),attributes} },
+    <attributes:Attribute+> "pub" <name:MemberIdent> ":" <ty:AnnotatedFieldType>
+        => { let mut attributes=attributes; attributes.push(Attribute {name:"__public".into(),args:vec![]}); Field {name,ty,default:None,attributes} },
+    <name:MemberIdent> ":" <ty:Type> "=" <default:Atom>
         => Field {name,ty,default:Some(default),attributes:vec![]},
     <name:MemberIdent> ":" <ty:Type>
         => Field {name,ty,default:None,attributes:vec![]},
-    <name:MemberIdent> ":" <attributes:Attribute+> <ty:AnnotatedFieldType> "=" <default:Expr>
+    <name:MemberIdent> ":" <attributes:Attribute+> <ty:AnnotatedFieldType> "=" <default:Atom>
         => Field {name,ty,default:Some(default),attributes},
     <name:MemberIdent> ":" <attributes:Attribute+> <ty:AnnotatedFieldType>
         => Field {name,ty,default:None,attributes},
@@ -463,13 +550,13 @@ Field: Field = {
 // function types may still contain the unit type in their nested positions.
 AnnotatedFieldType: TypeRef = {
     "dyn" <name:Path> => TypeRef::Named(format!("dyn {name}")),
+    "[" <inner:SliceElementType> "]" => TypeRef::Slice(Box::new(inner)),
     "[" <inner:Type> ";" <n:r"[0-9]+"> "]" => TypeRef::Array(Box::new(inner), n.parse().unwrap_or(0)),
     "*" "const" <inner:Type> => TypeRef::Pointer {mutable:false,inner:Box::new(inner)},
     "*" "mut" <inner:Type> => TypeRef::Pointer {mutable:true,inner:Box::new(inner)},
     "&" <mutability:"mut"?> <inner:Type> => TypeRef::Reference {mutable:mutability.is_some(),inner:Box::new(inner)},
     <name:Path> "<" <args:NonEmptyComma<Type>> ">" => TypeRef::Applied(name,args),
     "fn" "(" <params:Comma<Type>> ")" "->" <result:Type> => TypeRef::Function {params,result:Box::new(result)},
-    "auto" => TypeRef::Named("auto".into()),
     <name:Path> => TypeRef::Named(name),
 };
 Function: Function = {
@@ -479,17 +566,15 @@ Function: Function = {
     FunctionBase,
 };
 EffectRequirements: Vec<String> = {
-    "requires" "(" <effects:Comma<EffectName>> ")" => effects,
-};
-EffectName: String = {
-    <name:Path> => name,
+    "requires" "(" <effects:NonEmptyComma<Path>> ")" => effects,
 };
 ThrowsClause: TypeRef = {
     "throws" <error:Type> => error,
 };
 FunctionBase: Function = {
-    "fn" <header:FunctionDeclName> "(" <params:Comma<FnParam>> ")" <throws:ThrowsClause?> "->" <declared_result:Type> <effect_requirements:EffectRequirements?> <where_bounds:WhereConcepts> <body:Block>
+    "fn" <header:FunctionDeclName> <params:FnParamList> <throws:ThrowsClause?> "->" <declared_result:Type> <clauses:FunctionClauses?> <body:Block>
          => {
+            let (effect_requirements,where_bounds)=clauses.unwrap_or((None,vec![]));
             let result=throws.map(|error| TypeRef::Applied("std::error::result::Result".into(), vec![declared_result.clone(), error]))
                 .unwrap_or(declared_result);
             let variadic=params.last().map(|(_,v)|*v).unwrap_or(false);
@@ -502,8 +587,9 @@ FunctionBase: Function = {
             let attributes=effect_requirements.map(|args|vec![Attribute{name:"effects".into(),args}]).unwrap_or_default();
             Function {mode:FunctionMode::Normal,name,generics,concept_bounds,params,variadic,result,body,is_virtual:false,is_override:false,attributes}
         },
-    "gen" "fn" <header:FunctionDeclName> "(" <params:Comma<FnParam>> ")" "->" <result:Type> <effect_requirements:EffectRequirements?> <where_bounds:WhereConcepts> <body:Block>
+    "gen" "fn" <header:FunctionDeclName> <params:FnParamList> "->" <result:Type> <clauses:FunctionClauses?> <body:Block>
          => {
+            let (effect_requirements,where_bounds)=clauses.unwrap_or((None,vec![]));
             let variadic=params.last().map(|(_,v)|*v).unwrap_or(false);
             let params=params.into_iter().map(|(mut p,v)| {
                 if v && !variadic {p.name=format!("__nova_invalid_pack__{}",p.name);}
@@ -514,8 +600,9 @@ FunctionBase: Function = {
             let attributes=effect_requirements.map(|args|vec![Attribute{name:"effects".into(),args}]).unwrap_or_default();
             Function {mode:FunctionMode::Generator,name,generics,concept_bounds,params,variadic,result,body,is_virtual:false,is_override:false,attributes}
         },
-    "coro" "fn" <header:FunctionDeclName> "(" <params:Comma<FnParam>> ")" "->" <result:Type> <effect_requirements:EffectRequirements?> <where_bounds:WhereConcepts> <body:Block>
+    "coro" "fn" <header:FunctionDeclName> <params:FnParamList> "->" <result:Type> <clauses:FunctionClauses?> <body:Block>
          => {
+            let (effect_requirements,where_bounds)=clauses.unwrap_or((None,vec![]));
             let variadic=params.last().map(|(_,v)|*v).unwrap_or(false);
             let params=params.into_iter().map(|(mut p,v)| {
                 if v && !variadic {p.name=format!("__nova_invalid_pack__{}",p.name);}
@@ -526,8 +613,9 @@ FunctionBase: Function = {
             let attributes=effect_requirements.map(|args|vec![Attribute{name:"effects".into(),args}]).unwrap_or_default();
             Function {mode:FunctionMode::Coroutine,name,generics,concept_bounds,params,variadic,result,body,is_virtual:false,is_override:false,attributes}
         },
-    "async" "fn" <header:FunctionDeclName> "(" <params:Comma<FnParam>> ")" "->" <result:Type> <effect_requirements:EffectRequirements?> <where_bounds:WhereConcepts> <body:Block>
+    "async" "fn" <header:FunctionDeclName> <params:FnParamList> "->" <result:Type> <clauses:FunctionClauses?> <body:Block>
          => {
+            let (effect_requirements,where_bounds)=clauses.unwrap_or((None,vec![]));
             let variadic=params.last().map(|(_,v)|*v).unwrap_or(false);
             let params=params.into_iter().map(|(mut p,v)| {
                 if v && !variadic {p.name=format!("__nova_invalid_pack__{}",p.name);}
@@ -546,7 +634,7 @@ ExternFunction: ExternFunction = {
     ExternFunctionBase,
 };
 ExternFunctionBase: ExternFunction = {
-    "extern" "fn" <name:FunctionName> "(" <arguments:Comma<ExternParam>> ")" "->" <result:Type> ";"
+    "extern" "fn" <name:FunctionName> <arguments:ExternParamList> "->" <result:Type> ";"
         => {
             let c_variadic=arguments.last().map(|a|a.is_none()).unwrap_or(false);
             let mut params=Vec::new();
@@ -561,7 +649,11 @@ ExternFunctionBase: ExternFunction = {
 };
 ExternParam: Option<Param> = {
     "..." => None,
-    <param:Param> => Some(param),
+    <param:PlainParam> => Some(param),
+};
+ExternParamList: Vec<Option<Param>> = {
+    "(" ")" => vec![],
+    "(" <arguments:NonEmptyComma<ExternParam>> ")" => arguments,
 };
 
 // `out` is compiler-only sugar for an exclusive output borrow. Keep its
@@ -574,8 +666,41 @@ Param: Param = {
     <name:Ident> ":" <ty:Type> <default:("=" <Expr>)?> => Param { name, ty, default, attributes:vec![] }
 };
 FnParam: (Param,bool) = {
-    "..." <param:Param> => (param,true),
-    <param:Param> => (param,false),
+    "..." <param:PlainParam> => (param,true),
+    <param:PlainParam> => (param,false),
+};
+FnParamList: Vec<(Param,bool)> = {
+    "(" ")" => vec![],
+    "(" <params:NonEmptyComma<FnParam>> ")" => params,
+};
+// Function and method declarations deliberately use a parameter grammar
+// without defaults. A default expression can start with the same contextual
+// identifiers as the next parameter and is therefore ambiguous in LALR(1).
+// The general `Param` rule remains available to annotations and other
+// declaration forms that explicitly support defaults.
+PlainParam: Param = {
+    // `out` is also a valid C parameter name; in `out: T` it is not Nova's
+    // output-borrow marker, which requires a second identifier.
+    "out" ":" <ty:Type> => Param {
+        name:"out".into(), ty, default:None, attributes:vec![]
+    },
+    "out" <name:ParamIdent> ":" <ty:Type> => Param {
+        name, ty:TypeRef::Applied("__nova_internal_out_type".into(),vec![ty]), default:None, attributes:vec![]
+    },
+    <name:ParamIdent> ":" <ty:Type> => Param { name, ty, default:None, attributes:vec![] },
+};
+ParamIdent: String = {
+    Ident,
+    "path" => "path".into(),
+    "annotation" => "annotation".into(),
+};
+PlainParamList: Vec<Param> = {
+    "(" ")" => vec![],
+    "(" <params:NonEmptyComma<PlainParam>> ")" => params,
+};
+AnnotationParamList: Vec<Param> = {
+    "(" ")" => vec![],
+    "(" <params:NonEmptyComma<Param>> ")" => params,
 };
 // Closures do not support default parameters. Using Param here admitted
 // `= Expr` before the closing `|`: the parser could consume that delimiter
@@ -591,18 +716,28 @@ LambdaParam: Param = {
 Type: TypeRef = {
     "dyn" <name:Path> => TypeRef::Named(format!("dyn {name}")),
     "impl" <name:Path> => TypeRef::Named(format!("impl {name}")),
+    "[" <inner:SliceElementType> "]" => TypeRef::Slice(Box::new(inner)),
     "[" <inner:Type> ";" <n:r"[0-9]+"> "]" => TypeRef::Array(Box::new(inner), n.parse().unwrap_or(0)),
     "*" "const" <inner:Type> => TypeRef::Pointer { mutable: false, inner: Box::new(inner) },
     "*" "mut" <inner:Type> => TypeRef::Pointer { mutable: true, inner: Box::new(inner) },
     "&" <mutability:"mut"?> <inner:Type> => TypeRef::Reference { mutable:mutability.is_some(), inner:Box::new(inner) },
     <name:Path> "<" <args:NonEmptyComma<Type>> ">" => TypeRef::Applied(name,args),
     "fn" "(" <params:Comma<Type>> ")" "->" <result:Type> => TypeRef::Function {params, result:Box::new(result)},
-    "auto" => TypeRef::Named("auto".into()),
     <name:Path> => TypeRef::Named(name),
     "(" ")" => TypeRef::Named("()".into()),
 };
+// Keep the element grammar for a slice non-recursive. This is enough for
+// `[T]`, `[module::T]`, `[dyn Trait]`, and generic names while preventing the
+// bracketed type from widening the lookahead set of every function parameter.
+SliceElementType: TypeRef = {
+    "dyn" <name:Path> => TypeRef::Named(format!("dyn {name}")),
+    "impl" <name:Path> => TypeRef::Named(format!("impl {name}")),
+    <name:Path> "<" <args:NonEmptyComma<Type>> ">" => TypeRef::Applied(name,args),
+    <name:Path> => TypeRef::Named(name),
+};
 // Imports accept a final `*` as a path segment. Keeping it in the
 // same path nonterminal avoids a shift/reduce ambiguity with `Path::Member`.
+#[inline]
 UsePath: String = {
     <first:Ident> <rest:("::" <UseSegment>)*> => {
         let mut path=first;
@@ -610,20 +745,36 @@ UsePath: String = {
         path
     },
 };
+#[inline]
+UseTree: String = {
+    <prefix:UsePath> "::" "{" <items:UseTreeItems> "}" =>
+        format!("{prefix}::{{{}}}", items.join(",")),
+    <path:UsePath> => path,
+};
+UseTreeItem: String = {
+    <name:UseSegment> <tail:UseTreeItemTail> => format!("{name}{tail}"),
+};
+UseTreeItems: Vec<String> = {
+    => vec![],
+    <head:UseTreeItem> <tail:("," <UseTreeItem>)*> => {
+        let mut values=vec![head]; values.extend(tail); values
+    },
+};
+UseTreeItemTail: String = {
+    "::" "{" <items:UseTreeItems> "}" => format!("::{{{}}}", items.join(",")),
+    "as" <alias:Ident> => format!(" as {alias}"),
+    => String::new(),
+};
 UseSegment: String = {
     <name:MemberIdent> => name,
     "*" => "*".into(),
 };
-// Right-recursive qualified paths avoid the nullable `("::" MemberIdent)*`
-// expansion, which introduced another shift/reduce conflict on `::`.
-// A `::<` generic-call suffix remains separate from ordinary path segments.
+// Left recursion is deterministic for LR parsing: after the first identifier,
+// each `:: member` extends the path. A `::<` generic-call suffix remains
+// separate from ordinary path segments.
 Path: String = {
     <name:Ident> => name,
-    <name:Ident> "::" <tail:PathSegments> => format!("{name}::{tail}"),
-};
-PathSegments: String = {
-    <name:MemberIdent> => name,
-    <name:MemberIdent> "::" <tail:PathSegments> => format!("{name}::{tail}"),
+    <prefix:Path> "::" <name:MemberIdent> => format!("{prefix}::{name}"),
 };
 // A block's final expression is the only expression without a semicolon.
 // Bare `if` statements remain statements, but an exhaustive final if/else
@@ -711,8 +862,6 @@ Stmt: Stmt = {
             init,
             defer: None,
         },
-    "auto" <mutability:"mut"?> <name:Ident> "=" <init:ValueExpr> <defer:("defer" <Expr>)?> ";"
-        => Stmt::Let { name, mutable: mutability.is_some(), ty: None, init, defer },
     "defer" <cleanup:Expr> ";" => Stmt::Defer(cleanup),
     "*" <name:Ident> "=" <value:Expr> ";" => Stmt::DerefSet{name,value},
     // All assignments share the *same* PostfixExpr prefix used by normal
@@ -827,48 +976,105 @@ pub Expr: Expr = {
 // The pipeline injects the preceding value as the first call argument.
 // `x |> f |> g(y)` is equivalent to `g(f(x), y)`; every step evaluates once.
 PipelineExpr: Expr = {
-    <value:PipelineExpr> "|>" <stage:Atom> => crate::ast::pipeline_call(value,stage),
-    CoalesceExpr
+    <value:CoalesceExpr> <stages:("|>" <Atom>)*> => {
+        stages.into_iter().fold(value, |value, stage| crate::ast::pipeline_call(value, stage))
+    }
 };
 // Lazy optional fallback; lowered to a typed enum match before HIR.
 CoalesceExpr: Expr = {
-    <value:OrExpr> "??" <fallback:CoalesceExpr> => Expr::Call(
-        "__nova_internal_coalesce".into(), vec![value,fallback]),
-    OrExpr
+    <value:OrExpr> <fallback:("??" <CoalesceExpr>)?> => match fallback {
+        Some(fallback) => Expr::Call("__nova_internal_coalesce".into(), vec![value,fallback]),
+        None => value,
+    }
 };
-OrExpr: Expr = {<l:OrExpr> "||" <r:AndExpr> => Expr::Binary(Box::new(l),BinaryOp::Or,Box::new(r)), AndExpr};
-AndExpr: Expr = {<l:AndExpr> "&&" <r:BitOrExpr> => Expr::Binary(Box::new(l),BinaryOp::And,Box::new(r)), BitOrExpr};
-BitOrExpr: Expr = {<l:BitOrExpr> "|" <r:BitXorExpr> => Expr::Binary(Box::new(l),BinaryOp::BitOr,Box::new(r)), BitXorExpr};
-BitXorExpr: Expr = {<l:BitXorExpr> "^" <r:BitAndExpr> => Expr::Binary(Box::new(l),BinaryOp::BitXor,Box::new(r)), BitAndExpr};
-BitAndExpr: Expr = {<l:BitAndExpr> "&" <r:EqualityExpr> => Expr::Binary(Box::new(l),BinaryOp::BitAnd,Box::new(r)), EqualityExpr};
+OrExpr: Expr = {
+    <head:AndExpr> <tail:("||" <AndExpr>)*> => {
+        tail.into_iter().fold(head, |left, right| Expr::Binary(Box::new(left),BinaryOp::Or,Box::new(right)))
+    }
+};
+AndExpr: Expr = {
+    <head:BitOrExpr> <tail:("&&" <BitOrExpr>)*> => {
+        tail.into_iter().fold(head, |left, right| Expr::Binary(Box::new(left),BinaryOp::And,Box::new(right)))
+    }
+};
+BitOrExpr: Expr = {
+    <head:BitXorExpr> <tail:("|" <BitXorExpr>)*> => {
+        tail.into_iter().fold(head, |left, right| Expr::Binary(Box::new(left),BinaryOp::BitOr,Box::new(right)))
+    }
+};
+BitXorExpr: Expr = {
+    <head:BitAndExpr> <tail:("^" <BitAndExpr>)*> => {
+        tail.into_iter().fold(head, |left, right| Expr::Binary(Box::new(left),BinaryOp::BitXor,Box::new(right)))
+    }
+};
+BitAndExpr: Expr = {
+    <head:EqualityExpr> <tail:("&" <EqualityExpr>)*> => {
+        tail.into_iter().fold(head, |left, right| Expr::Binary(Box::new(left),BinaryOp::BitAnd,Box::new(right)))
+    }
+};
 EqualityExpr: Expr = {
-    <l:EqualityExpr> "==" <r:CompareExpr> => Expr::Binary(Box::new(l),BinaryOp::Eq,Box::new(r)),
-    <l:EqualityExpr> "!=" <r:CompareExpr> => Expr::Binary(Box::new(l),BinaryOp::Ne,Box::new(r)),CompareExpr,
+    <head:CompareExpr> <tail:EqualityTail> => {
+        tail.into_iter().fold(head, |left, (op, right)| Expr::Binary(Box::new(left),op,Box::new(right)))
+    }
+};
+EqualityTail: Vec<(BinaryOp,Expr)> = {
+    => vec![],
+    "==" <right:CompareExpr> <tail:EqualityTail> => {
+        let mut values=vec![(BinaryOp::Eq,right)]; values.extend(tail); values
+    },
+    "!=" <right:CompareExpr> <tail:EqualityTail> => {
+        let mut values=vec![(BinaryOp::Ne,right)]; values.extend(tail); values
+    },
 };
 CompareExpr: Expr = {
-    <l:CompareExpr> "<" <r:ShiftExpr> => Expr::Binary(Box::new(l),BinaryOp::Lt,Box::new(r)),
-    <l:CompareExpr> "<=" <r:ShiftExpr> => Expr::Binary(Box::new(l),BinaryOp::Le,Box::new(r)),
-    <l:CompareExpr> ">" <r:ShiftExpr> => Expr::Binary(Box::new(l),BinaryOp::Gt,Box::new(r)),
-    <l:CompareExpr> ">=" <r:ShiftExpr> => Expr::Binary(Box::new(l),BinaryOp::Ge,Box::new(r)),ShiftExpr,
+    <head:ShiftExpr> <tail:CompareTail> => {
+        tail.into_iter().fold(head, |left, (op, right)| Expr::Binary(Box::new(left),op,Box::new(right)))
+    }
+};
+CompareTail: Vec<(BinaryOp,Expr)> = {
+    => vec![],
+    "<" <right:ShiftExpr> <tail:CompareTail> => { let mut values=vec![(BinaryOp::Lt,right)]; values.extend(tail); values },
+    "<=" <right:ShiftExpr> <tail:CompareTail> => { let mut values=vec![(BinaryOp::Le,right)]; values.extend(tail); values },
+    ">" <right:ShiftExpr> <tail:CompareTail> => { let mut values=vec![(BinaryOp::Gt,right)]; values.extend(tail); values },
+    ">=" <right:ShiftExpr> <tail:CompareTail> => { let mut values=vec![(BinaryOp::Ge,right)]; values.extend(tail); values },
 };
 ShiftExpr: Expr = {
-    <l:ShiftExpr> "<<" <r:AddExpr> => Expr::Binary(Box::new(l),BinaryOp::Shl,Box::new(r)),
-    <l:ShiftExpr> ">>" <r:AddExpr> => Expr::Binary(Box::new(l),BinaryOp::Shr,Box::new(r)),AddExpr,
+    <head:AddExpr> <tail:ShiftTail> => {
+        tail.into_iter().fold(head, |left, (op, right)| Expr::Binary(Box::new(left),op,Box::new(right)))
+    }
+};
+ShiftTail: Vec<(BinaryOp,Expr)> = {
+    => vec![],
+    "<<" <right:AddExpr> <tail:ShiftTail> => { let mut values=vec![(BinaryOp::Shl,right)]; values.extend(tail); values },
+    ">>" <right:AddExpr> <tail:ShiftTail> => { let mut values=vec![(BinaryOp::Shr,right)]; values.extend(tail); values },
 };
 AddExpr: Expr = {
-    <l:AddExpr> "+" <r:MulExpr> => Expr::Binary(Box::new(l),BinaryOp::Add,Box::new(r)),
-    <l:AddExpr> "-" <r:MulExpr> => Expr::Binary(Box::new(l),BinaryOp::Sub,Box::new(r)),MulExpr,
+    <head:MulExpr> <tail:AddTail> => {
+        tail.into_iter().fold(head, |left, (op, right)| Expr::Binary(Box::new(left),op,Box::new(right)))
+    }
+};
+AddTail: Vec<(BinaryOp,Expr)> = {
+    => vec![],
+    "+" <right:MulExpr> <tail:AddTail> => { let mut values=vec![(BinaryOp::Add,right)]; values.extend(tail); values },
+    "-" <right:MulExpr> <tail:AddTail> => { let mut values=vec![(BinaryOp::Sub,right)]; values.extend(tail); values },
 };
 MulExpr: Expr = {
-    <l:MulExpr> "*" <r:CastExpr> => Expr::Binary(Box::new(l),BinaryOp::Mul,Box::new(r)),
-    <l:MulExpr> "/" <r:CastExpr> => Expr::Binary(Box::new(l),BinaryOp::Div,Box::new(r)),
-    <l:MulExpr> "%" <r:CastExpr> => Expr::Binary(Box::new(l),BinaryOp::Rem,Box::new(r)),CastExpr,
+    <head:CastExpr> <tail:MulTail> => {
+        tail.into_iter().fold(head, |left, (op, right)| Expr::Binary(Box::new(left),op,Box::new(right)))
+    }
+};
+MulTail: Vec<(BinaryOp,Expr)> = {
+    => vec![],
+    "*" <right:CastExpr> <tail:MulTail> => { let mut values=vec![(BinaryOp::Mul,right)]; values.extend(tail); values },
+    "/" <right:CastExpr> <tail:MulTail> => { let mut values=vec![(BinaryOp::Div,right)]; values.extend(tail); values },
+    "%" <right:CastExpr> <tail:MulTail> => { let mut values=vec![(BinaryOp::Rem,right)]; values.extend(tail); values },
 };
 // `&mut value as (*mut T)` must mean `(&mut value) as (*mut T)`.
 // Casts bind less tightly than unary address/deref operations.
 CastExpr: Expr = {
-    <e:CastExpr> "as" <ty:CastType> => Expr::Cast(Box::new(e),ty),
-    UnaryExpr,
+    <head:UnaryExpr> <tail:("as" <CastType>)*> => {
+        tail.into_iter().fold(head, |value, ty| Expr::Cast(Box::new(value),ty))
+    }
 };
 UnaryExpr: Expr = {
     "-" <e:UnaryExpr> => Expr::Unary(UnaryOp::Neg,Box::new(e)),
@@ -929,7 +1135,13 @@ PostfixExpr: Expr = {
         => crate::ast::scope_expr(e, "with", body),
     <e:PostfixExpr> "." <field:MemberIdent> => Expr::Field(Box::new(e),field),
     <e:PostfixExpr> "[" <index:Expr> "]" => Expr::Index(Box::new(e),Box::new(index)),
+    <e:PostfixExpr> "[" <start:RangeBound> ".." <end:RangeBound> "]" => Expr::Slice {
+        value: Box::new(e), start: Box::new(start), end: Box::new(end),
+    },
     Atom,
+};
+RangeBound: Expr = {
+    <e:Atom> => e,
 };
 // A value-producing if must have an else. Keep its starting keyword outside
 // Atom: otherwise "if" can begin both Stmt::If and an Expr at the tail of a
@@ -1031,9 +1243,12 @@ CascadeAssignmentRest: Vec<(String, Option<BinaryOp>, Expr)> = {
     }
 };
 Atom: Expr = {
+    // `path` is a reserved grammar word in a few declaration contexts, but
+    // remains a valid local variable name (for example in libc file APIs).
+    "path" => Expr::Var("path".into()),
     // A quoted named member keeps its declaration shape. Unlike an anonymous
     // lambda, callers can add it directly to a type without mutating `name`.
-    "quote" "fn" <name:FunctionName> "(" <params:Comma<Param>> ")" "->" <result:Type> <body:Block>
+    "quote" "fn" <name:FunctionName> <params:PlainParamList> "->" <result:Type> <body:Block>
         => Expr::Call("__nova_meta_quote_function".into(), vec![
             Expr::Str(format!("\"{name}\"")), Expr::Lambda {params,result,body}
         ]),
@@ -1047,7 +1262,7 @@ Atom: Expr = {
         => crate::ast::scope_expr(base, "with", body),
     "resume" "(" <handle:Expr> "," <resume_value:Expr> ")"
         => Expr::MethodCall(Box::new(handle), "resume".into(), vec![resume_value], vec![]),
-    "fn" "(" <params:Comma<Param>> ")" "->" <result:Type> <body:Block> => Expr::Lambda {params,result,body},
+    "fn" <params:PlainParamList> "->" <result:Type> <body:Block> => Expr::Lambda {params,result,body},
     "|" <params:Comma<LambdaParam>> "|" "->" <result:Type> <body:Block> => Expr::Lambda {params,result,body},
     // Scientific notation is one floating-point token, not a decimal followed
     // by an identifier like `e308`. Recognize signed exponents and
@@ -1129,9 +1344,8 @@ CallArgument: Expr = {
 // like `out compute()`, this keeps the existing `out(...)` function-call
 // syntax unambiguous for users who already have a function named `out`.
 OutPlace: Expr = {
-    <name:Ident> <fields:("." <MemberIdent>)*> => {
-        fields.into_iter().fold(Expr::Var(name),|base,field|Expr::Field(Box::new(base),field))
-    },
+    <name:Ident> => Expr::Var(name),
+    <base:OutPlace> "." <field:MemberIdent> => Expr::Field(Box::new(base),field),
     <name:Ident> "[" <index:Expr> "]" => Expr::Index(Box::new(Expr::Var(name)),Box::new(index)),
 };
 FieldInit: (String,Expr) = {
@@ -1171,6 +1385,10 @@ MemberIdent: String = {
     "join" => "join".into(),
     "spawn" => "spawn".into(),
     "dispose" => "dispose".into(),
+    // `path` is also emitted as a literal token by the macro fragment grammar,
+    // but remains valid as a contextual module/member name (`mod path`).
+    "path" => "path".into(),
+    "type" => "type".into(),
     "coro" => "coro".into(),
     // `quote { ... }` starts a meta quasiquote, while `quote` remains a valid
     // function/member name such as serialization::json::quote.
@@ -1181,47 +1399,26 @@ MemberIdent: String = {
 };
 Ident: String = {
     <s:r"[a-zA-Z_][a-zA-Z0-9_]*"> => s.to_string(),
-    // Contextual metaprogramming keywords remain available as ordinary names
-    // outside their declaration positions (the existing std meta API uses an
-    // `annotation` parameter extensively).
-    "annotation" => "annotation".to_string(),
-    "on" => "on".to_string(),
-    "function" => "function".to_string(),
-    "field" => "field".to_string(),
-    // `out` remains a contextual keyword: existing STD and self-host code
-    // legitimately use it as a parameter/local name (`fn append(out: u64)`).
-    "out" => "out".to_string(),
-    // Unlike `coro` and `use`, sync/scope cannot start ordinary identifiers:
-    // they introduce concurrency statements with an overlapping Expr prefix.
-    "use" => "use".to_string(),
-    "type" => "type".to_string(),
     "$" <name:r"[a-zA-Z_][a-zA-Z0-9_]*"> => format!("${name}"),
-    "expr" => "expr".to_string(),
-    "ident" => "ident".to_string(),
-    "literal" => "literal".to_string(),
-    "path" => "path".to_string(),
 };
-// A comma-separated list with one unambiguous interpretation.
-// Trailing commas are intentionally not supported in v0.4, avoiding
-// LALRPOP shift/reduce conflicts when T can itself start with an identifier.
+// Comma-separated lists without an implicit trailing comma.  Keeping the
+// separator in the recursive production gives the LR parser one decision:
+// reduce the first item to a list, then shift a comma only to append another
+// item.  The `(T ",")* T?` form is ambiguous after T on lookahead `,`.
 Comma<T>: Vec<T> = {
     => vec![],
-    <head:T> <tail:("," <T>)*> => {
-        let mut values = vec![head];
-        values.extend(tail);
+    <item:T> => vec![item],
+    <mut values:Comma<T>> "," <item:T> => {
+        values.push(item);
         values
     },
 };
 
 // Angle-bracketed generics and macro concept type arguments are never empty.
-// Keep the nullable Comma<T> only for actual optional lists (e.g. fn()).
-// Right recursion also avoids the `Comma<GenericBoundParam>` tail reduction
-// conflicting with the next comma in LALRPOP's merged states.
 NonEmptyComma<T>: Vec<T> = {
-    <head:T> => vec![head],
-    <head:T> "," <tail:NonEmptyComma<T>> => {
-        let mut values=vec![head];
-        values.extend(tail);
+    <item:T> => vec![item],
+    <mut values:NonEmptyComma<T>> "," <item:T> => {
+        values.push(item);
         values
     },
 };

@@ -1,0 +1,18 @@
+use std::text::string::String;
+use super::source::Span;
+
+pub struct ParseDiagnostic {
+    pub code: String,
+    pub message: String,
+    pub span: Span
+}
+
+impl ParseDiagnostic {
+    pub static fn error(code: str, message: str, span: Span) -> ParseDiagnostic {
+        return new ParseDiagnostic {
+            code: String::from(code),
+            message: String::from(message),
+            span: span
+        };
+    }
+}

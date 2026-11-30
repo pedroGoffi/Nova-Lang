@@ -1,0 +1,218 @@
+use std::collections::vec::Vec;
+use std::core::panic;
+use std::core::types::Size;
+use inst::inst::{Instruction, Value};
+
+class CallFrame { return_ip: Size, locals_base: Size }
+class HeapObject { fields: Vec<Value> }
+
+impl HeapObject {
+    static fn new(field_count: Size) -> HeapObject {
+        let mut fields = Vec::new::<Value>();
+        let mut index: Size = 0 as Size;
+        while index < field_count { fields.push(Value::NIL); index += 1; }
+        return new HeapObject { fields: fields };
+    }
+    fn get(self: &Self, field: Size) -> Value {
+        if field >= self.fields.len() { panic::fail("VM object field out of bounds"); }
+        return self.fields.get(field as i64);
+    }
+    fn set(self: &mut Self, field: Size, value: Value) -> () {
+        if field >= self.fields.len() { panic::fail("VM object field out of bounds"); }
+        self.fields.set(field as i64, value);
+        return;
+    }
+}
+
+pub class CPU {
+    instructions: Vec<Instruction>,
+    stack: Vec<Value>,
+    frames: Vec<CallFrame>,
+    locals: Vec<Value>,
+    heap: Vec<HeapObject>,
+    registers: Vec<Value>,
+    ip: Size,
+    halted: bool
+}
+
+impl CPU {
+    pub static fn new() -> CPU {
+        let mut registers = Vec::new::<Value>();
+        let mut index: Size = 0 as Size;
+        while index < 16 as Size { registers.push(Value::NIL); index += 1; }
+        return new CPU {
+            instructions: Vec::new::<Instruction>(),
+            stack: Vec::new::<Value>(),
+            frames: Vec::new::<CallFrame>(),
+            locals: Vec::new::<Value>(),
+            heap: Vec::new::<HeapObject>(),
+            registers: registers,
+            ip: 0 as Size,
+            halted: false
+        };
+    }
+
+    // Takes ownership of the bytecode and clears every prior execution state.
+    pub fn load_program(self: &mut Self, program: Vec<Instruction>) -> () {
+        self.instructions.clear();
+        for instruction in program.into_iter() { self.instructions.push(instruction); }
+        self.reset();
+        return;
+    }
+
+    pub fn reset(self: &mut Self) -> () {
+        self.stack.clear();
+        self.frames.clear();
+        self.locals.clear();
+        self.heap.clear();
+        self.frames.push(new CallFrame { return_ip: 0 as Size, locals_base: 0 as Size });
+        self.ip = 0 as Size;
+        self.halted = false;
+        let mut index: Size = 0 as Size;
+        while index < self.registers.len() {
+            self.registers.set(index as i64, Value::NIL);
+            index += 1;
+        }
+        return;
+    }
+
+    fn pop(self: &mut Self) -> Value {
+        if self.stack.is_empty() { panic::fail("VM stack underflow"); }
+        return self.stack.pop();
+    }
+
+    fn pop_int(self: &mut Self) -> i64 {
+        match self.pop() {
+            Value::INT(value) => { return value; }
+            _ => { panic::fail("VM expected an integer value"); }
+        }
+        return 0;
+    }
+
+    fn truthy(self: &Self, value: Value) -> bool {
+        match value {
+            Value::BOOL(result) => { return result; }
+            Value::INT(number) => { return number != 0; }
+            Value::TEXT(text) => { return std::core::text_size(text) != 0; }
+            Value::OBJECT(handle) => { return true; }
+            Value::NIL => { return false; }
+        }
+    }
+
+    fn print_value(self: &Self, value: Value, newline: bool) -> () {
+        match value {
+            Value::INT(number) => { if newline { println!("{number}"); } else { print!("{number}"); } }
+            Value::BOOL(result) => { if newline { println!("{result}"); } else { print!("{result}"); } }
+            Value::TEXT(text) => { if newline { println!("{text}"); } else { print!("{text}"); } }
+            Value::OBJECT(handle) => { if newline { println!("<object:{handle}>"); } else { print!("<object:{handle}>"); } }
+            Value::NIL => { if newline { println!("nil"); } else { print!("nil"); } }
+        }
+        return;
+    }
+
+    fn check_target(self: &Self, target: Size) -> () {
+        if target >= self.instructions.len() { panic::fail("VM jump target out of bounds"); }
+        return;
+    }
+
+    fn check_global(self: &Self, register: Size) -> () {
+        if register >= self.registers.len() { panic::fail("VM register out of bounds"); }
+        return;
+    }
+
+    fn current_locals_base(self: &Self) -> Size {
+        if self.frames.is_empty() { panic::fail("VM has no active frame"); }
+        return self.frames.get(self.frames.len() as i64 - 1).locals_base;
+    }
+
+    fn object_handle(self: &Self, value: Value) -> Size {
+        match value {
+            Value::OBJECT(handle) => {
+                if handle >= self.heap.len() { panic::fail("VM invalid object handle"); }
+                return handle;
+            }
+            _ => { panic::fail("VM expected an object value"); }
+        }
+        return 0 as Size;
+    }
+
+    pub fn step(self: &mut Self) -> () {
+        if self.halted { return; }
+        if self.ip >= self.instructions.len() { panic::fail("VM instruction pointer out of bounds"); }
+        let instruction = self.instructions.get(self.ip as i64);
+        self.ip += 1;
+
+        match instruction {
+            Instruction::CONSTANT(value) => { self.stack.push(value); }
+            Instruction::ADD => { let b = self.pop_int(); let a = self.pop_int(); self.stack.push(Value::INT(a + b)); }
+            Instruction::SUB => { let b = self.pop_int(); let a = self.pop_int(); self.stack.push(Value::INT(a - b)); }
+            Instruction::MUL => { let b = self.pop_int(); let a = self.pop_int(); self.stack.push(Value::INT(a * b)); }
+            Instruction::DIV => { let b = self.pop_int(); let a = self.pop_int(); if b == 0 { panic::fail("VM division by zero"); } self.stack.push(Value::INT(a / b)); }
+            Instruction::MOD => { let b = self.pop_int(); let a = self.pop_int(); if b == 0 { panic::fail("VM remainder by zero"); } self.stack.push(Value::INT(a % b)); }
+            Instruction::NEG => { let value = self.pop_int(); self.stack.push(Value::INT(-value)); }
+            Instruction::NOT => { let value = self.pop(); self.stack.push(Value::BOOL(!self.truthy(value))); }
+            Instruction::AND => { let b = self.pop(); let a = self.pop(); self.stack.push(Value::BOOL(self.truthy(a) && self.truthy(b))); }
+            Instruction::OR => { let b = self.pop(); let a = self.pop(); self.stack.push(Value::BOOL(self.truthy(a) || self.truthy(b))); }
+
+            Instruction::EQ => { let b = self.pop_int(); let a = self.pop_int(); self.stack.push(Value::BOOL(a == b)); }
+            Instruction::NE => { let b = self.pop_int(); let a = self.pop_int(); self.stack.push(Value::BOOL(a != b)); }
+            Instruction::LT => { let b = self.pop_int(); let a = self.pop_int(); self.stack.push(Value::BOOL(a < b)); }
+            Instruction::LE => { let b = self.pop_int(); let a = self.pop_int(); self.stack.push(Value::BOOL(a <= b)); }
+            Instruction::GT => { let b = self.pop_int(); let a = self.pop_int(); self.stack.push(Value::BOOL(a > b)); }
+            Instruction::GE => { let b = self.pop_int(); let a = self.pop_int(); self.stack.push(Value::BOOL(a >= b)); }
+
+            Instruction::POP => { self.pop(); }
+            Instruction::DUP => { if self.stack.is_empty() { panic::fail("VM stack underflow"); } let value = self.stack.get(self.stack.len() as i64 - 1); self.stack.push(value); }
+            Instruction::SWAP => { let b = self.pop(); let a = self.pop(); self.stack.push(b); self.stack.push(a); }
+
+            Instruction::LOAD_GLOBAL(register) => { self.check_global(register); self.stack.push(self.registers.get(register as i64)); }
+            Instruction::STORE_GLOBAL(register) => { self.check_global(register); let value = self.pop(); self.registers.set(register as i64, value); }
+            Instruction::LOAD_LOCAL(local) => { let slot = self.current_locals_base() + local; if slot >= self.locals.len() { panic::fail("VM local out of bounds"); } self.stack.push(self.locals.get(slot as i64)); }
+            Instruction::STORE_LOCAL(local) => { let slot = self.current_locals_base() + local; if slot >= self.locals.len() { panic::fail("VM local out of bounds"); } let value = self.pop(); self.locals.set(slot as i64, value); }
+
+            Instruction::NEW_OBJECT(field_count) => { let handle = self.heap.len(); self.heap.push(HeapObject::new(field_count)); self.stack.push(Value::OBJECT(handle)); }
+            Instruction::GET_FIELD(field) => { let object_value = self.pop(); let handle = self.object_handle(object_value); let object = self.heap.get(handle as i64); let value = object.get(field); self.stack.push(value); }
+            Instruction::SET_FIELD(field) => { let value = self.pop(); let object_value = self.pop(); let handle = self.object_handle(object_value); let object = self.heap.get_mut(handle as i64); object.set(field, value); }
+
+            Instruction::JUMP(target) => { self.check_target(target); self.ip = target; }
+            Instruction::JUMP_IF_ZERO(target) => { let value = self.pop(); if !self.truthy(value) { self.check_target(target); self.ip = target; } }
+            Instruction::JUMP_IF_NOT_ZERO(target) => { let value = self.pop(); if self.truthy(value) { self.check_target(target); self.ip = target; } }
+            Instruction::CALL(target, argument_count, local_count) => {
+                self.check_target(target);
+                if local_count < argument_count { panic::fail("VM function has fewer locals than arguments"); }
+                if self.stack.len() < argument_count { panic::fail("VM function argument underflow"); }
+                let base = self.locals.len();
+                let mut index: Size = 0 as Size;
+                while index < local_count { self.locals.push(Value::NIL); index += 1; }
+                let mut remaining = argument_count;
+                while remaining > 0 { remaining -= 1; let argument = self.pop(); self.locals.set((base + remaining) as i64, argument); }
+                self.frames.push(new CallFrame { return_ip: self.ip, locals_base: base });
+                self.ip = target;
+            }
+            Instruction::RETURN => {
+                if self.frames.len() <= 1 { panic::fail("VM cannot return from root frame"); }
+                let frame = self.frames.pop();
+                while self.locals.len() > frame.locals_base { self.locals.pop(); }
+                self.ip = frame.return_ip;
+            }
+            Instruction::RETURN_VALUE => {
+                let result = self.pop();
+                if self.frames.len() <= 1 { panic::fail("VM cannot return from root frame"); }
+                let frame = self.frames.pop();
+                while self.locals.len() > frame.locals_base { self.locals.pop(); }
+                self.ip = frame.return_ip;
+                self.stack.push(result);
+            }
+
+            Instruction::PRINT => { let value = self.pop(); self.print_value(value, false); }
+            Instruction::PRINT_LINE => { let value = self.pop(); self.print_value(value, true); }
+            Instruction::HALT => { self.halted = true; }
+        }
+        return;
+    }
+
+    pub fn execute(self: &mut Self) -> () { while !self.halted { self.step(); } return; }
+    pub fn stack_len(self: &Self) -> Size { return self.stack.len(); }
+    pub fn instruction_pointer(self: &Self) -> Size { return self.ip; }
+    pub fn is_halted(self: &Self) -> bool { return self.halted; }
+}

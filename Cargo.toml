@@ -13,6 +13,10 @@ test = true
 name = "feature_examples"
 path = "tests/feature_examples.rs"
 
+[[test]]
+name = "nova_selfhost_runtime_vm_064"
+path = "tests/nova_selfhost_runtime_vm_064.rs"
+
 [dependencies]
 lalrpop-util = { version = "0.22", features = ["lexer"] }
 

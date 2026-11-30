@@ -40,7 +40,7 @@ impl WindowManager
 
     fn release(self: Self) -> ()
     {
-        auto out = io::stdout();
+        let out = io::stdout();
         out.write_line("Game closed");
     }
 }
@@ -67,14 +67,14 @@ impl Context
 
     fn events_poll(self: &mut Self) -> ()
     {
-        auto type = self.events.poll();
+        let type = self.events.poll();
 
         if type == sdl2::EVENT_QUIT {
             self.is_running = false;
         }
 
         if type == sdl2::EVENT_KEY_DOWN {
-            auto key = self.events.key_code();
+            let key = self.events.key_code();
 
             if key == sdl2::KEY_A {
                 self.left = true;
@@ -94,7 +94,7 @@ impl Context
         }
 
         if type == sdl2::EVENT_KEY_UP {
-            auto key = self.events.key_code();
+            let key = self.events.key_code();
 
             if key == sdl2::KEY_A {
                 self.left = false;
@@ -134,7 +134,7 @@ impl Platform
 
     fn draw(self: &Self, render: &sdl2::Renderer) -> ()
     {
-        auto rect = sdl2::rect(
+        let rect = sdl2::rect(
             self.x,
             self.y,
             self.width,
@@ -167,7 +167,7 @@ impl Coin
     fn draw(self: &Self, render: &sdl2::Renderer) -> ()
     {
         if !self.collected {
-            auto rect = sdl2::rect(self.x, self.y, 20, 20);
+            let rect = sdl2::rect(self.x, self.y, 20, 20);
 
             render.set_draw_color(255, 210, 40, 255);
             render.fill_rect(&rect);
@@ -348,7 +348,7 @@ impl Player
 
     fn draw(self: &Self, render: &sdl2::Renderer) -> ()
     {
-        auto rect = sdl2::rect(
+        let rect = sdl2::rect(
             self.x,
             self.y,
             PLAYER_WIDTH,
@@ -359,8 +359,8 @@ impl Player
         render.fill_rect(&rect);
 
         // Olhos
-        auto eye1 = sdl2::rect(self.x + 9, self.y + 10, 7, 7);
-        auto eye2 = sdl2::rect(self.x + 25, self.y + 10, 7, 7);
+        let eye1 = sdl2::rect(self.x + 9, self.y + 10, 7, 7);
+        let eye2 = sdl2::rect(self.x + 25, self.y + 10, 7, 7);
 
         render.set_draw_color(255, 255, 255, 255);
         render.fill_rect(&eye1);
@@ -375,7 +375,7 @@ fn main() -> i32
     let mut ctx = Context::new();
     ctx.config();
 
-    auto render = sdl2::create_renderer(
+    let render = sdl2::create_renderer(
         &ctx.window,
         sdl2::RENDERER_PRESENT_VSYNC
     );
@@ -396,11 +396,11 @@ fn main() -> i32
     let mut coin4 = Coin::new(400, 210);
     let mut coin5 = Coin::new(120, 310);
 
-    auto mut previous_ticks = sdl2::ticks();
+    let mut previous_ticks = sdl2::ticks();
 
     while ctx.is_running {
-        auto current_ticks = sdl2::ticks();
-        auto mut dt = current_ticks - previous_ticks;
+        let current_ticks = sdl2::ticks();
+        let mut dt = current_ticks - previous_ticks;
         previous_ticks = current_ticks;
 
         if dt > 32 {
@@ -433,7 +433,7 @@ fn main() -> i32
         render.clear();
 
         // Chão
-        auto ground = sdl2::rect(0, 650, 860, 70);
+        let ground = sdl2::rect(0, 650, 860, 70);
         render.set_draw_color(45, 55, 75, 255);
         render.fill_rect(&ground);
 

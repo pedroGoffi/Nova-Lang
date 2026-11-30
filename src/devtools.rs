@@ -241,6 +241,7 @@ fn type_string(ty: &crate::ast::TypeRef) -> String {
                 .join(", ")
         ),
         TypeRef::Array(elem, len) => format!("[{}; {}]", type_string(elem), len),
+        TypeRef::Slice(elem) => format!("[{}]", type_string(elem)),
         TypeRef::Function { params, result } => format!(
             "fn({})->{}",
             params
@@ -348,17 +349,25 @@ pub fn lint(hir: &crate::hir::Program) -> usize {
     use std::collections::HashSet;
     fn expr(e: &Expr, used: &mut HashSet<usize>) {
         match &e.kind {
-            ExprKind::Local(id) | ExprKind::MoveLocal(id)
+            ExprKind::Local(id)
+            | ExprKind::MoveLocal(id)
             | ExprKind::DropArray { root: id, .. }
             | ExprKind::DropStruct { root: id, .. }
-            | ExprKind::MoveField { root: id, .. } => { used.insert(*id); }
+            | ExprKind::MoveField { root: id, .. } => {
+                used.insert(*id);
+            }
             ExprKind::AddressOf { place, .. } => {
                 used.insert(place.root);
                 for p in &place.projections {
-                    if let crate::hir::PlaceProjection::Index(index) = p { expr(index, used); }
+                    if let crate::hir::PlaceProjection::Index(index) = p {
+                        expr(index, used);
+                    }
                 }
             }
-            ExprKind::Unary(_, x) | ExprKind::Field(x, _) | ExprKind::TakeMatchField(x, _) | ExprKind::Deref(x) => expr(x, used),
+            ExprKind::Unary(_, x)
+            | ExprKind::Field(x, _)
+            | ExprKind::TakeMatchField(x, _)
+            | ExprKind::Deref(x) => expr(x, used),
             ExprKind::DynObjectRef { value, .. } => expr(value, used),
             ExprKind::Binary(a, _, b) | ExprKind::Index(a, b) | ExprKind::MoveIndex(a, b) => {
                 expr(a, used);

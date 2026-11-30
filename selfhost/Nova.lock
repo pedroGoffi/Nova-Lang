@@ -1,6 +1,28 @@
 # Nova.lock v2 - path dependencies and source snapshots (non-cryptographic)
-nova_selfhost 0.1.0 path=/home/pedro/Desenvolvimento/nova-core-0.7-foundations/selfhost hash=98a337935d06d516
-std 0.9.0 builtin hash=de4b9a826154c965
-source /home/pedro/Desenvolvimento/nova-core-0.7-foundations/selfhost/src/main.nova hash=98a337935d06d516
-source /home/pedro/Desenvolvimento/nova-core-0.7-foundations/selfhost/src/lexer.nova hash=7c9dd4e34fbd600e
-source /home/pedro/Desenvolvimento/nova-core-0.7-foundations/selfhost/src/parser.nova hash=b946d7ee7f74d4f4
+selfhost 0.1.0 path=/home/pedro/Desenvolvimento/nova-core-0.7-foundations/selfhost hash=0813789b41d8f5a1
+parsing 0.1.0 path=/home/pedro/Desenvolvimento/nova-core-0.7-foundations/packages/parsing hash=c0b38ff79c6b1047
+std 0.20.0 builtin hash=c0fa95efa33cf0f5
+source /home/pedro/Desenvolvimento/nova-core-0.7-foundations/selfhost/src/main.nova hash=0813789b41d8f5a1
+source /home/pedro/Desenvolvimento/nova-core-0.7-foundations/selfhost/src/frontend/mod.nova hash=f296a0282b31a39d
+source /home/pedro/Desenvolvimento/nova-core-0.7-foundations/selfhost/src/frontend/lexer.nova hash=4d233716c995a2b7
+source /home/pedro/Desenvolvimento/nova-core-0.7-foundations/selfhost/src/frontend/token.nova hash=f806aad3c1adf53a
+source /home/pedro/Desenvolvimento/nova-core-0.7-foundations/selfhost/src/frontend/ast.nova hash=2ed7863016023a4a
+source /home/pedro/Desenvolvimento/nova-core-0.7-foundations/selfhost/src/frontend/parser.nova hash=5e8260fe2949b62b
+source /home/pedro/Desenvolvimento/nova-core-0.7-foundations/selfhost/src/frontend/resolver.nova hash=9fa6549af072d05c
+source /home/pedro/Desenvolvimento/nova-core-0.7-foundations/selfhost/src/frontend/typecheck.nova hash=836d10dc9665afe3
+source /home/pedro/Desenvolvimento/nova-core-0.7-foundations/selfhost/src/frontend/lowering.nova hash=68d5781eabfffce7
+source /home/pedro/Desenvolvimento/nova-core-0.7-foundations/selfhost/src/frontend/codegen.nova hash=b9917578b180b139
+source /home/pedro/Desenvolvimento/nova-core-0.7-foundations/selfhost/src/frontend/pipeline.nova hash=6447a9921f1463e5
+source /home/pedro/Desenvolvimento/nova-core-0.7-foundations/selfhost/src/backend/mod.nova hash=eb14dff7420de22e
+source /home/pedro/Desenvolvimento/nova-core-0.7-foundations/selfhost/src/backend/codegen.nova hash=700938b88c631982
+source /home/pedro/Desenvolvimento/nova-core-0.7-foundations/selfhost/src/cli/mod.nova hash=b0c4ab55b2f3c700
+source /home/pedro/Desenvolvimento/nova-core-0.7-foundations/selfhost/src/cli/app.nova hash=b4375f8b63540b03
+source /home/pedro/Desenvolvimento/nova-core-0.7-foundations/selfhost/src/cli/command.nova hash=18eba10baf148dc4
+source /home/pedro/Desenvolvimento/nova-core-0.7-foundations/selfhost/src/cli/options.nova hash=3a53a2e653c9bc80
+source /home/pedro/Desenvolvimento/nova-core-0.7-foundations/selfhost/src/cli/help.nova hash=8238bc029e225e91
+source /home/pedro/Desenvolvimento/nova-core-0.7-foundations/packages/parsing/src/lib.nova hash=c0b38ff79c6b1047
+source /home/pedro/Desenvolvimento/nova-core-0.7-foundations/packages/parsing/src/source.nova hash=c0d581ca9b1f6b54
+source /home/pedro/Desenvolvimento/nova-core-0.7-foundations/packages/parsing/src/chars.nova hash=fb4955f65d4025e3
+source /home/pedro/Desenvolvimento/nova-core-0.7-foundations/packages/parsing/src/cursor.nova hash=867d802556316008
+source /home/pedro/Desenvolvimento/nova-core-0.7-foundations/packages/parsing/src/token.nova hash=b213831b11212bae
+source /home/pedro/Desenvolvimento/nova-core-0.7-foundations/packages/parsing/src/diagnostic.nova hash=574bda6209ceec6a

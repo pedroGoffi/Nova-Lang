@@ -377,10 +377,15 @@ fn stdlib_owners_have_typed_cleanup_and_generate_llvm() {
         "define void @std__old__memory__ByteBuffer__drop(",
         "define void @std__old__arena__Arena__drop(",
     ] {
-        assert!(llvm.contains(owner_drop), "missing owner destructor {owner_drop}");
+        assert!(
+            llvm.contains(owner_drop),
+            "missing owner destructor {owner_drop}"
+        );
     }
-    assert!(llvm.contains("call void @std__old__raw__deallocate_bytes("),
-        "owned storage must be deallocated by Nova code");
+    assert!(
+        llvm.contains("call void @std__old__raw__deallocate_bytes("),
+        "owned storage must be deallocated by Nova code"
+    );
     assert!(
         llvm.contains("call void @std__old__string__String__drop("),
         "missing string cleanup"
@@ -586,8 +591,14 @@ fn typed_task_future_generator_and_coroutine_reach_llvm() {
     mir::verify(&mir).expect("typed async MIR is valid");
     let llvm = codegen::generate(&mir);
     assert!(llvm.contains("__nova_std__old__task____block_on"), "{llvm}");
-    assert!(llvm.contains("__nova_std__old__task____await_value"), "{llvm}");
-    assert!(llvm.contains("__nova_std__old__generator____next"), "{llvm}");
+    assert!(
+        llvm.contains("__nova_std__old__task____await_value"),
+        "{llvm}"
+    );
+    assert!(
+        llvm.contains("__nova_std__old__generator____next"),
+        "{llvm}"
+    );
     assert!(llvm.contains("__nova_std__old__coro____drop"), "{llvm}");
 }
 
@@ -768,7 +779,10 @@ fn modern_std_vector_and_symbols_reach_private_runtime_abi() {
         llvm.contains("std__old__map__StringMap"),
         "modern_std_vector_and_symbols_reach_private_runtime_abi: LLVM contract missing"
     );
-    assert!(!llvm.contains("@std__old__vec__u8_get"), "modern_std_vector_and_symbols_reach_private_runtime_abi: LLVM contract missing");
+    assert!(
+        !llvm.contains("@std__old__vec__u8_get"),
+        "modern_std_vector_and_symbols_reach_private_runtime_abi: LLVM contract missing"
+    );
 }
 
 #[test]
@@ -862,12 +876,30 @@ fn nexo_close_consumes_app_and_lets_generated_drop_release_fields() {
 fn nexo_route_pattern_handle_has_single_owner_and_no_field_overwrite() {
     let source = fs::read_to_string("packages/nexo/src/routing.nova").unwrap();
     assert!(source.contains("path: *mut std::old::string::String"));
-    assert_eq!(source.matches("route.path = std::old::raw::alloc_record::<std::old::string::String>();").count(), 1);
-    assert_eq!(source.matches("path_slot.write(std::old::string::from_text(path));").count(), 1);
-    assert!(source.contains("std::old::raw::drop_in_place::<std::old::string::String>(current.path);"));
-    assert!(source.contains("std::old::raw::drop_in_place::<std::old::string::String>(sentinel.path);"));
-    assert!(source.contains("std::old::raw::free_record::<std::old::string::String>(current.path);"));
-    assert!(source.contains("std::old::raw::free_record::<std::old::string::String>(sentinel.path);"));
+    assert_eq!(
+        source
+            .matches("route.path = std::old::raw::alloc_record::<std::old::string::String>();")
+            .count(),
+        1
+    );
+    assert_eq!(
+        source
+            .matches("path_slot.write(std::old::string::from_text(path));")
+            .count(),
+        1
+    );
+    assert!(
+        source.contains("std::old::raw::drop_in_place::<std::old::string::String>(current.path);")
+    );
+    assert!(
+        source.contains("std::old::raw::drop_in_place::<std::old::string::String>(sentinel.path);")
+    );
+    assert!(
+        source.contains("std::old::raw::free_record::<std::old::string::String>(current.path);")
+    );
+    assert!(
+        source.contains("std::old::raw::free_record::<std::old::string::String>(sentinel.path);")
+    );
     assert!(!source.contains("native_string_destroy("));
     let (program, _) = package::load_detailed(Path::new("examples/packages/nexo_modular")).unwrap();
     let lowered = surface::lower(&program).unwrap();
@@ -947,7 +979,10 @@ fn std_021_generic_map_has_automatic_drop_glue() {
     let typed = hir::lower(&lowered).unwrap();
     let blocks = mir::lower(&typed).unwrap();
     let llvm = codegen::generate(&blocks);
-    assert!(llvm.contains("std__old__map__Map__i64__i64__drop"), "std_021_generic_map_has_automatic_drop_glue: LLVM contract missing");
+    assert!(
+        llvm.contains("std__old__map__Map__i64__i64__drop"),
+        "std_021_generic_map_has_automatic_drop_glue: LLVM contract missing"
+    );
     assert!(
         llvm.contains("@std__old__raw__deallocate_bytes"),
         "std_021_generic_map_has_automatic_drop_glue: LLVM contract missing"
@@ -1025,8 +1060,17 @@ fn print_macros_037_reach_typed_llvm_with_std() {
     let verified = mir::lower(&typed).expect("typed printing must pass MIR checks");
     mir::verify(&verified).expect("typed printing must produce valid MIR");
     let llvm = codegen::generate(&verified);
-    for nova_writer in ["write_fd","write_integer","write_bool","write_float","write_debug"] {
-        assert!(llvm.contains(nova_writer),"missing Nova writer {nova_writer}: {llvm}");
+    for nova_writer in [
+        "write_fd",
+        "write_integer",
+        "write_bool",
+        "write_float",
+        "write_debug",
+    ] {
+        assert!(
+            llvm.contains(nova_writer),
+            "missing Nova writer {nova_writer}: {llvm}"
+        );
     }
     assert!(!llvm.contains("native_print_i64"));
 }
@@ -1302,9 +1346,15 @@ fn generic_concept_parameters_shadow_unrelated_private_symbols() {
 #[test]
 fn generic_concepts_still_reject_private_sibling_types() {
     let f = Fixture::new();
-    f.write("src/main.nova", "mod hidden; mod consumer; fn main()->i32{return 0;}");
+    f.write(
+        "src/main.nova",
+        "mod hidden; mod consumer; fn main()->i32{return 0;}",
+    );
     f.write("src/hidden.nova", "pub struct Secret { value: i32 }");
-    f.write("src/consumer.nova", "pub concept Leaks<T> = same_as<T, hidden::Secret>;");
+    f.write(
+        "src/consumer.nova",
+        "pub concept Leaks<T> = same_as<T, hidden::Secret>;",
+    );
     let err = package::load_detailed(f.root()).unwrap_err();
     assert!(err.contains("NOVA-M008"), "{err}");
     assert!(err.contains("hidden"), "{err}");
@@ -1314,7 +1364,9 @@ fn generic_concepts_still_reject_private_sibling_types() {
 fn std_path_and_decimal_parsing_compile_without_new_native_dependencies() {
     let f = Fixture::new();
     f.write("Nova.toml", "[package]\nname=\"demo\"\nversion=\"0.1.0\"\nentry=\"src/main.nova\"\n[dependencies]\nstd={ builtin=\"std\" }\n");
-    f.write("src/main.nova", r#"
+    f.write(
+        "src/main.nova",
+        r#"
         import std;
         fn main() -> i32 {
             let filename = std::path::basename("/home/app/test.nova");
@@ -1329,7 +1381,8 @@ fn std_path_and_decimal_parsing_compile_without_new_native_dependencies() {
             if std::old::convert::parse_or("9223372036854775808", 17) != 17 { return 6; }
             return 0;
         }
-    "#);
+    "#,
+    );
     let (program, _) = package::load_detailed(f.root()).unwrap();
     let lowered = surface::lower(&program).unwrap();
     let high = hir::lower(&lowered).unwrap();
@@ -1345,7 +1398,9 @@ fn std_path_and_decimal_parsing_compile_without_new_native_dependencies() {
 fn argparser_accepts_supplied_arguments_without_native_process_access() {
     let f = Fixture::new();
     f.write("Nova.toml", "[package]\nname=\"demo\"\nversion=\"0.1.0\"\nentry=\"src/main.nova\"\n[dependencies]\nstd={ builtin=\"std\" }\n");
-    f.write("src/main.nova", r#"
+    f.write(
+        "src/main.nova",
+        r#"
         import std;
         fn main() -> i32 {
             let parser = std::old::arg::new_parser("demo", "");
@@ -1362,7 +1417,8 @@ fn argparser_accepts_supplied_arguments_without_native_process_access() {
             if !input.equals("report.txt") { return 3; }
             return 0;
         }
-    "#);
+    "#,
+    );
     let (program, _) = package::load_detailed(f.root()).unwrap();
     let lowered = surface::lower(&program).unwrap();
     let high = hir::lower(&lowered).unwrap();
@@ -1380,9 +1436,18 @@ fn std_031_handle_free_collections_typecheck_and_generate_llvm() {
     let typed = hir::lower(&lowered).expect("lower Nova generic collection ownership");
     let blocks = mir::lower(&typed).expect("verify Nova-owned collection buffers");
     let llvm = codegen::generate(&blocks);
-    assert!(llvm.contains("@std__old__raw__allocate_bytes"), "std_031_handle_free_collections_typecheck_and_generate_llvm: LLVM contract missing");
-    assert!(llvm.contains("@std__abi__llvm__pointer_offset("), "std_031_handle_free_collections_typecheck_and_generate_llvm: LLVM contract missing");
-    assert!(llvm.contains("@std__old__raw__deallocate_bytes"), "std_031_handle_free_collections_typecheck_and_generate_llvm: LLVM contract missing");
+    assert!(
+        llvm.contains("@std__old__raw__allocate_bytes"),
+        "std_031_handle_free_collections_typecheck_and_generate_llvm: LLVM contract missing"
+    );
+    assert!(
+        llvm.contains("@std__abi__llvm__pointer_offset("),
+        "std_031_handle_free_collections_typecheck_and_generate_llvm: LLVM contract missing"
+    );
+    assert!(
+        llvm.contains("@std__old__raw__deallocate_bytes"),
+        "std_031_handle_free_collections_typecheck_and_generate_llvm: LLVM contract missing"
+    );
     for removed in [
         "@__nova_std__old__vec____",
         "@__nova_std__old__map____",
@@ -1396,12 +1461,24 @@ fn std_031_handle_free_collections_typecheck_and_generate_llvm() {
 #[test]
 fn std_031_source_collections_have_no_opaque_handle_fields() {
     let root = Path::new("std/src");
-    for module in ["vec.nova", "map.nova", "set.nova", "memory.nova", "arena.nova"] {
+    for module in [
+        "vec.nova",
+        "map.nova",
+        "set.nova",
+        "memory.nova",
+        "arena.nova",
+    ] {
         let text = fs::read_to_string(root.join(module)).expect("read Nova STD module");
-        assert!(!text.contains("extern fn "), "Native ABI exposed in {module}");
+        assert!(
+            !text.contains("extern fn "),
+            "Native ABI exposed in {module}"
+        );
     }
     for source in ["native/vec.nova", "native/map.nova", "native/arena.nova"] {
-        assert!(!root.join(source).exists(), "Legacy native collection module is still present: {source}");
+        assert!(
+            !root.join(source).exists(),
+            "Legacy native collection module is still present: {source}"
+        );
     }
 }
 
@@ -1414,8 +1491,24 @@ fn llvm_bindings_stage10_have_no_external_nova_runtime_symbols() {
     let blocks = mir::lower(&typed).expect("LLVM intrinsic MIR");
     mir::verify(&blocks).expect("LLVM intrinsic verified MIR");
     let llvm = codegen::generate(&blocks);
-    for name in ["memcpy.p0.p0.i64", "memmove.p0.p0.i64", "memset.p0.i64", "ctpop.i64", "ctlz.i64", "cttz.i64", "bswap.i64", "bitreverse.i64", "sqrt.f64", "fabs.f64", "floor.f64", "ceil.f64"] {
-        assert!(llvm.contains(&format!("@llvm.{name}")), "missing LLVM builtin {name}");
+    for name in [
+        "memcpy.p0.p0.i64",
+        "memmove.p0.p0.i64",
+        "memset.p0.i64",
+        "ctpop.i64",
+        "ctlz.i64",
+        "cttz.i64",
+        "bswap.i64",
+        "bitreverse.i64",
+        "sqrt.f64",
+        "fabs.f64",
+        "floor.f64",
+        "ceil.f64",
+    ] {
+        assert!(
+            llvm.contains(&format!("@llvm.{name}")),
+            "missing LLVM builtin {name}"
+        );
     }
     assert!(llvm.contains("define void @std__abi__llvm__copy_bytes"));
     assert!(llvm.contains("define void @std__abi__llvm__move_bytes"));
@@ -1426,17 +1519,21 @@ fn llvm_bindings_stage10_have_no_external_nova_runtime_symbols() {
 #[test]
 fn rejects_forged_compiler_intrinsics() {
     let src = "#[llvm_intrinsic(memcpy)] [[unsafe]] fn bad(p:*mut u8,q:*const u8,n:u64)->() {return;} fn main()->i32 {return 0;}";
-    let parsed = grammar::ProgramParser::new().parse(&strip_comments(src)).unwrap();
+    let parsed = grammar::ProgramParser::new()
+        .parse(&strip_comments(src))
+        .unwrap();
     let lowered = surface::lower(&parsed).unwrap();
-    let error = hir::lower(&lowered).expect_err("only std::abi::llvm may implement LLVM intrinsics");
+    let error =
+        hir::lower(&lowered).expect_err("only std::abi::llvm may implement LLVM intrinsics");
     assert!(error.contains("NOVA-LLVM007"), "{error}");
 }
-
 
 #[test]
 fn unit_generic_result_has_llvm_legal_payload_and_symbol_name() {
     let f = Fixture::new();
-    f.write("src/main.nova", r#"
+    f.write(
+        "src/main.nova",
+        r#"
         pub struct Failure { code: i32 }
         pub enum Outcome<T,E> { Ok(T), Err(E) }
         fn ok() -> Outcome<(),Failure> { return Ok(()); }
@@ -1448,14 +1545,17 @@ fn unit_generic_result_has_llvm_legal_payload_and_symbol_name() {
             }
             return 99;
         }
-    "#);
+    "#,
+    );
     let (program, _) = package::load_detailed(f.root()).unwrap();
     let lowered = surface::lower(&program).unwrap();
     let typed = hir::lower(&lowered).unwrap();
     let mir = mir::lower(&typed).unwrap();
     let llvm = codegen::generate(&mir);
-    assert!(llvm.contains("%struct.Outcome__unit__Failure = type { i32, {}, %struct.Failure }"),
-        "unit payload must be zero-sized and use a legal specialization name");
+    assert!(
+        llvm.contains("%struct.Outcome__unit__Failure = type { i32, {}, %struct.Failure }"),
+        "unit payload must be zero-sized and use a legal specialization name"
+    );
     assert!(!llvm.contains("Result__()"));
     assert!(!llvm.contains("type { i32, void"));
     assert!(llvm.contains("{} zeroinitializer"));

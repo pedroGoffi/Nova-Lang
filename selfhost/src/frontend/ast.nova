@@ -1,0 +1,440 @@
+use std::core::types::Size;
+use std::collections::vec::Vec;
+use std::core::option::Option;
+use std::text::string::String;
+
+// Source-oriented AST. This mirrors src/ast.rs: no HIR, LLVM or runtime
+// details are represented here. Child nodes use Size arena IDs, so recursive
+// syntax remains finite and can be allocated by a later parser arena.
+
+pub class Span {
+    pub start_offset: Size,
+    pub end_offset: Size,
+    pub start_line: Size,
+    pub start_column: Size,
+    pub end_line: Size,
+    pub end_column: Size
+}
+
+impl Span {
+    pub static fn unknown() -> Span {
+        return new Span { start_offset: 0 as Size, end_offset: 0 as Size, start_line: 0 as Size, start_column: 0 as Size, end_line: 0 as Size, end_column: 0 as Size };
+    }
+}
+
+pub enum DiagnosticSeverity {
+    Error,
+    Warning,
+    Note
+}
+
+pub class Diagnostic {
+    pub severity: DiagnosticSeverity,
+    pub message: String,
+    pub span: Span
+}
+
+pub enum TypeRef {
+    Named(String),
+    Applied(String, Vec<Size>),
+    Array(Size, Size),
+    Slice(Size),
+    Pointer(bool, Size),
+    Reference(bool, Size),
+    Function(Vec<Size>, Size)
+}
+
+pub class Program {
+    pub items: Vec<Item>,
+    pub span: Span
+}
+
+// The frontend keeps recursive nodes in a compact arena.  Recursive AST
+// values are represented by Size handles in Expr/TypeRef, which avoids
+// requiring recursive heap types from the Nova type checker while retaining
+// stable identity for later name resolution and lowering passes.
+pub class AstArena {
+    pub types: Vec<TypeRef>,
+    pub expressions: Vec<Expr>,
+    pub statements: Vec<Stmt>,
+    pub items: Vec<Item>,
+    pub type_spans: Vec<Span>,
+    pub expression_spans: Vec<Span>,
+    pub statement_spans: Vec<Span>,
+    pub item_spans: Vec<Span>
+}
+
+impl AstArena {
+    pub static fn new() -> AstArena {
+        return new AstArena {
+            types: Vec::new::<TypeRef>(),
+            expressions: Vec::new::<Expr>(),
+            statements: Vec::new::<Stmt>(),
+            items: Vec::new::<Item>(),
+            type_spans: Vec::new::<Span>(),
+            expression_spans: Vec::new::<Span>(),
+            statement_spans: Vec::new::<Span>(),
+            item_spans: Vec::new::<Span>()
+        };
+    }
+
+    pub fn add_type(self: &mut Self, value: TypeRef) -> Size {
+        let id = self.types.len();
+        self.types.push(value);
+        self.type_spans.push(Span::unknown());
+        return id;
+    }
+
+    pub fn add_expression(self: &mut Self, value: Expr) -> Size {
+        let id = self.expressions.len();
+        self.expressions.push(value);
+        self.expression_spans.push(Span::unknown());
+        return id;
+    }
+
+    pub fn add_statement(self: &mut Self, value: Stmt) -> Size {
+        let id = self.statements.len();
+        self.statements.push(value);
+        self.statement_spans.push(Span::unknown());
+        return id;
+    }
+
+    pub fn add_item(self: &mut Self, value: Item) -> Size {
+        let id = self.items.len();
+        self.items.push(value);
+        self.item_spans.push(Span::unknown());
+        return id;
+    }
+
+    pub fn set_type_span(self: &mut Self, id: Size, span: Span) -> () {
+        self.type_spans.set(id as i64, span);
+        return;
+    }
+
+    pub fn set_expression_span(self: &mut Self, id: Size, span: Span) -> () {
+        self.expression_spans.set(id as i64, span);
+        return;
+    }
+
+    pub fn set_statement_span(self: &mut Self, id: Size, span: Span) -> () {
+        self.statement_spans.set(id as i64, span);
+        return;
+    }
+
+    pub fn set_item_span(self: &mut Self, id: Size, span: Span) -> () {
+        self.item_spans.set(id as i64, span);
+        return;
+    }
+
+    pub fn expression_count(self: &Self) -> Size {
+        return self.expressions.len();
+    }
+
+    pub fn statement_count(self: &Self) -> Size {
+        return self.statements.len();
+    }
+}
+
+pub enum Item {
+    Function(Function),
+    Extern(ExternFunction),
+    Struct(Struct),
+    Enum(Enum),
+    TypeAlias(TypeAlias),
+    CompileTimeConst(CompileTimeConst),
+    Trait(Trait),
+    Concept(Concept),
+    ConceptAssert(ConceptExpr),
+    Namespace(String, Vec<Item>),
+    Impl(Impl),
+    Import(String),
+    Macro(MacroDef),
+    Mod(String, Size),
+    Use(String, Option<String>, Size),
+    Public(Size)
+}
+
+pub class CompileTimeConst {
+    pub name: String,
+    pub ty: TypeRef,
+    pub value: Expr
+}
+
+pub class TypeAlias {
+    pub name: String,
+    pub target: TypeRef
+}
+
+pub class TraitRestriction {
+    pub type_parameter: String,
+    pub permitted_types: Vec<TypeRef>
+}
+
+pub class Trait {
+    pub attributes: Vec<Attribute>,
+    pub name: String,
+    pub restriction: Option<TraitRestriction>,
+    pub parents: Vec<String>,
+    pub associated_types: Vec<String>,
+    pub methods: Vec<TraitMethod>
+}
+
+pub class TraitMethod {
+    pub name: String,
+    pub params: Vec<Param>,
+    pub result: TypeRef,
+    pub default_body: Option<Vec<Stmt> >
+}
+
+pub class ConceptVariable {
+    pub name: String,
+    pub ty: TypeRef
+}
+
+pub enum ConceptExpr {
+    Apply(String, Vec<TypeRef>),
+    And(Size, Size),
+    Or(Size, Size),
+    Not(Size),
+    Literal(bool),
+    Requires(Vec<ConceptVariable>, Vec<Requirement>)
+}
+
+pub class Concept {
+    pub name: String,
+    pub generics: Vec<String>,
+    pub predicate: ConceptExpr
+}
+
+pub enum Requirement {
+    AssociatedType(String, String),
+    Field(String, String, TypeRef),
+    Method(String, String, Vec<TypeRef>, TypeRef),
+    StaticMethod(String, String, Vec<TypeRef>, TypeRef),
+    Binary(String, BinaryOp, String, TypeRef)
+}
+
+pub class ConceptBound {
+    pub name: String,
+    pub args: Vec<TypeRef>
+}
+
+pub class AssociatedType {
+    pub name: String,
+    pub ty: TypeRef
+}
+
+pub class MacroDef {
+    pub name: String,
+    pub arms: Vec<MacroArm>
+}
+
+pub class MacroArm {
+    pub params: Vec<MacroParam>,
+    pub body: MacroBody
+}
+
+pub enum MacroRepetition {
+    ZeroOrMore,
+    OneOrMore,
+    Optional
+}
+
+pub enum MacroFragment {
+    Expr,
+    Ident,
+    Literal,
+    Path
+}
+
+pub class MacroConcept {
+    pub name: String,
+    pub additional_args: Vec<TypeRef>
+}
+
+pub class MacroParam {
+    pub name: String,
+    pub fragment: MacroFragment,
+    pub concept_info: Option<MacroConcept>,
+    pub repetition: Option<MacroRepetition>
+}
+
+pub enum MacroBody {
+    Expression(Expr),
+    Statements(Vec<Stmt>)
+}
+
+pub class Attribute {
+    pub name: String,
+    pub args: Vec<String>
+}
+
+pub class Struct {
+    pub name: String,
+    pub generics: Vec<String>,
+    pub concept_bounds: Vec<ConceptBound>,
+    pub fields: Vec<Field>,
+    pub attributes: Vec<Attribute>,
+    pub is_class: bool,
+    pub parent: Option<TypeRef>
+}
+
+pub class Enum {
+    pub name: String,
+    pub generics: Vec<String>,
+    pub concept_bounds: Vec<ConceptBound>,
+    pub variants: Vec<Variant>,
+    pub attributes: Vec<Attribute>
+}
+
+pub class Variant {
+    pub name: String,
+    pub payload: Vec<TypeRef>
+}
+
+pub class Impl {
+    pub generics: Vec<String>,
+    pub trait_name: Option<String>,
+    pub target: TypeRef,
+    pub associated_types: Vec<AssociatedType>,
+    pub methods: Vec<Function>
+}
+
+pub class Field {
+    pub name: String,
+    pub ty: TypeRef,
+    pub default: Option<Expr>,
+    pub attributes: Vec<Attribute>
+}
+
+pub enum FunctionMode {
+    Normal,
+    Generator,
+    Coroutine,
+    Async
+}
+
+pub class Function {
+    pub mode: FunctionMode,
+    pub name: String,
+    pub generics: Vec<String>,
+    pub concept_bounds: Vec<ConceptBound>,
+    pub params: Vec<Param>,
+    pub variadic: bool,
+    pub result: TypeRef,
+    pub body: Vec<Stmt>,
+    pub is_virtual: bool,
+    pub is_override: bool,
+    pub attributes: Vec<Attribute>
+}
+
+pub class ExternFunction {
+    pub name: String,
+    pub params: Vec<Param>,
+    pub result: TypeRef,
+    pub c_variadic: bool,
+    pub attributes: Vec<Attribute>
+}
+
+pub class Param {
+    pub name: String,
+    pub ty: TypeRef,
+    pub default: Option<Expr>,
+    pub attributes: Vec<Attribute>
+}
+
+pub class NamedExpr {
+    pub name: String,
+    pub value: Expr
+}
+
+pub enum Stmt {
+    Let(String, bool, Option<TypeRef>, Expr, Option<Expr>),
+    Defer(Expr),
+    Set(String, Expr),
+    DerefSet(String, Expr),
+    FieldSet(String, String, Option<BinaryOp>, Expr),
+    Return(Option<Expr>),
+    If(Expr, Vec<Stmt>, Option<Vec<Stmt> >),
+    While(Expr, Vec<Stmt>),
+    Loop(Vec<Stmt>),
+    For(String, Expr, Expr, Vec<Stmt>),
+    ForEach(String, Expr, Vec<Stmt>),
+    Break,
+    Continue,
+    CompoundSet(String, BinaryOp, Expr),
+    Unsafe(Vec<Stmt>),
+    Expr(Expr),
+    Tail(Expr),
+    Match(Expr, Vec<MatchArm>)
+}
+
+pub class MatchArm {
+    pub pattern: Pattern,
+    pub body: Vec<Stmt>
+}
+
+pub enum Pattern {
+    Variant(String, Vec<String>),
+    Wildcard
+}
+
+pub enum Expr {
+    Int(String),
+    Float(String),
+    Bool(bool),
+    Str(String),
+    Unit,
+    If(Size, Vec<Stmt>, Vec<Stmt>),
+    Block(Vec<Stmt>),
+    Var(String),
+    Unary(UnaryOp, Size),
+    Binary(Size, BinaryOp, Size),
+    Call(String, Vec<Expr>),
+    FunctionRef(String),
+    CallIndirect(Size, Vec<Expr>),
+    Lambda(Vec<Param>, TypeRef, Vec<Stmt>),
+    StructInit(String, Vec<NamedExpr>),
+    Field(Size, String),
+    Array(Vec<Expr>),
+    Index(Size, Size),
+    Slice(Size, Size, Size),
+    AddressOf(bool, Size),
+    Deref(Size),
+    MethodCall(Size, String, Vec<Expr>, Vec<TypeRef>),
+    GenericCall(String, Vec<TypeRef>, Vec<Expr>),
+    GenericStructInit(String, Vec<TypeRef>, Vec<NamedExpr>),
+    Zero(TypeRef),
+    Cast(Size, TypeRef),
+    MacroCall(String, Vec<Expr>),
+    Yield(Size),
+    Await(Size),
+    Spread(Size)
+}
+
+pub enum UnaryOp {
+    Neg,
+    Not,
+    BitNot
+}
+
+pub enum BinaryOp {
+    Add,
+    Sub,
+    Mul,
+    Div,
+    Rem,
+    Eq,
+    Ne,
+    Lt,
+    Le,
+    Gt,
+    Ge,
+    And,
+    Or,
+    BitAnd,
+    BitOr,
+    BitXor,
+    Shl,
+    Shr
+}

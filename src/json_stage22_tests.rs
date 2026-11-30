@@ -63,14 +63,22 @@ namespace std { namespace meta {
 #[test]
 fn derive_builds_static_json_constructor_using_regular_nova_ast() {
     let input = format!("{META}\n#[derive(JsonCheck)] struct Record {{ id:i64, count:i64 }}");
-    let parsed = grammar::ProgramParser::new().parse(&strip_comments(&input)).unwrap();
+    let parsed = grammar::ProgramParser::new()
+        .parse(&strip_comments(&input))
+        .unwrap();
     let expanded = proc_macros::expand(&parsed).expect("derivation must produce a normal impl");
-    let functions: Vec<_> = expanded.items.iter().filter_map(|item| match item {
-        ast::Item::Impl(imp) => Some(&imp.methods),
-        _ => None,
-    }).flatten().filter(|f| f.name == "from_json").collect();
+    let functions: Vec<_> = expanded
+        .items
+        .iter()
+        .filter_map(|item| match item {
+            ast::Item::Impl(imp) => Some(&imp.methods),
+            _ => None,
+        })
+        .flatten()
+        .filter(|f| f.name == "from_json")
+        .collect();
     assert_eq!(functions.len(), 1);
-    let generated = format!("{:?}",functions[0].body);
+    let generated = format!("{:?}", functions[0].body);
     assert!(generated.contains("__nova_internal_try"));
     assert!(generated.contains("required_i64"));
     assert!(generated.contains("id"));
@@ -92,39 +100,81 @@ fn derived_json_uses_canonical_owner_for_types_in_other_modules() {
     // The JSON constraint solver receives a fully qualified/mangled T when a
     // DTO is imported from another module. A generated Result<T, JsonError>
     // must use that same owner identity, not the local spelling "Record".
-    let source = format!("{META}\nnamespace users {{ #[derive(JsonCheck)] pub struct Record {{ id:i64 }} }}");
-    let parsed = grammar::ProgramParser::new().parse(&strip_comments(&source)).unwrap();
+    let source = format!(
+        "{META}\nnamespace users {{ #[derive(JsonCheck)] pub struct Record {{ id:i64 }} }}"
+    );
+    let parsed = grammar::ProgramParser::new()
+        .parse(&strip_comments(&source))
+        .unwrap();
     let expanded = proc_macros::expand(&parsed).expect("derive in a nested module");
-    let items = expanded.items.iter().find_map(|item|match item {
-        ast::Item::Namespace{name,items} if name=="users"=>Some(items),
-        _=>None,
-    }).expect("users module");
-    let decode = items.iter().find_map(|item|match item {
-        ast::Item::Impl(block) => block.methods.iter().find(|method| method.name=="from_json"),
-        _=>None,
-    }).expect("generated from_json");
-    assert_eq!(decode.result,ast::TypeRef::Applied("std::old::result::Result".into(),vec![
-        ast::TypeRef::Named("users::Record".into()),
-        ast::TypeRef::Named("std::old::json::JsonError".into()),
-    ]));
-    assert!(decode.attributes.iter().any(|a|a.name=="static"));
+    let items = expanded
+        .items
+        .iter()
+        .find_map(|item| match item {
+            ast::Item::Namespace { name, items } if name == "users" => Some(items),
+            _ => None,
+        })
+        .expect("users module");
+    let decode = items
+        .iter()
+        .find_map(|item| match item {
+            ast::Item::Impl(block) => block
+                .methods
+                .iter()
+                .find(|method| method.name == "from_json"),
+            _ => None,
+        })
+        .expect("generated from_json");
+    assert_eq!(
+        decode.result,
+        ast::TypeRef::Applied(
+            "std::old::result::Result".into(),
+            vec![
+                ast::TypeRef::Named("users::Record".into()),
+                ast::TypeRef::Named("std::old::json::JsonError".into()),
+            ]
+        )
+    );
+    assert!(decode.attributes.iter().any(|a| a.name == "static"));
 }
 
 #[test]
 fn qualified_json_owner_preserves_generic_arguments() {
-    let source = format!("{META}\nnamespace users {{ #[derive(JsonCheck)] struct Record<T> {{ id:i64 }} }}");
-    let parsed = grammar::ProgramParser::new().parse(&strip_comments(&source)).unwrap();
+    let source =
+        format!("{META}\nnamespace users {{ #[derive(JsonCheck)] struct Record<T> {{ id:i64 }} }}");
+    let parsed = grammar::ProgramParser::new()
+        .parse(&strip_comments(&source))
+        .unwrap();
     let expanded = proc_macros::expand(&parsed).expect("generic DTO derive");
-    let items = expanded.items.iter().find_map(|item|match item {
-        ast::Item::Namespace{name,items} if name=="users"=>Some(items),
-        _=>None,
-    }).expect("users module");
-    let decode = items.iter().find_map(|item|match item {
-        ast::Item::Impl(block) => block.methods.iter().find(|method| method.name=="from_json"),
-        _=>None,
-    }).expect("generated from_json");
-    assert_eq!(decode.result,ast::TypeRef::Applied("std::old::result::Result".into(),vec![
-        ast::TypeRef::Applied("users::Record".into(),vec![ast::TypeRef::Named("T".into())]),
-        ast::TypeRef::Named("std::old::json::JsonError".into()),
-    ]));
+    let items = expanded
+        .items
+        .iter()
+        .find_map(|item| match item {
+            ast::Item::Namespace { name, items } if name == "users" => Some(items),
+            _ => None,
+        })
+        .expect("users module");
+    let decode = items
+        .iter()
+        .find_map(|item| match item {
+            ast::Item::Impl(block) => block
+                .methods
+                .iter()
+                .find(|method| method.name == "from_json"),
+            _ => None,
+        })
+        .expect("generated from_json");
+    assert_eq!(
+        decode.result,
+        ast::TypeRef::Applied(
+            "std::old::result::Result".into(),
+            vec![
+                ast::TypeRef::Applied(
+                    "users::Record".into(),
+                    vec![ast::TypeRef::Named("T".into())]
+                ),
+                ast::TypeRef::Named("std::old::json::JsonError".into()),
+            ]
+        )
+    );
 }

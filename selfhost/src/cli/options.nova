@@ -1,0 +1,75 @@
+use std::cli::ArgParser;
+use std::core::args::Args;
+use std::collections::vec::Vec;
+use std::text::string::String;
+
+pub class CompilerOptions {
+    pub output: String,
+    pub emit_llvm: bool,
+    pub opt_level: u8,
+    pub target: String,
+    pub debug: bool,
+    pub verbose: bool,
+    pub all_errors: bool,
+    pub runtime_zero: bool,
+    pub deny_unapproved_extern: bool,
+    pub deny_all_extern: bool,
+    pub keep_all_functions: bool,
+    pub helpers: String,
+    pub module_path: String,
+    pub library: String,
+    pub link_search: String,
+    pub static_library: String,
+    pub rpath: String
+}
+
+fn option_level(value: str) -> u8 {
+    if std::text::string::equals_text(value, "") || std::text::string::equals_text(value, "0") { return 0; }
+    if std::text::string::equals_text(value, "1") { return 1; }
+    if std::text::string::equals_text(value, "2") { return 2; }
+    if std::text::string::equals_text(value, "3") { return 3; }
+    return 255;
+}
+
+pub fn parse_options(args: Args) -> CompilerOptions {
+    let mut parser: ArgParser = args.parser();
+    parser.option::<String>("output", "o", "Output artifact", "");
+    parser.option::<String>("opt-level", "", "Optimization level 0..3", "0");
+    parser.option::<String>("target", "", "LLVM target triple", "");
+    parser.option::<String>("helpers", "", "macro or function", "macro");
+    parser.option::<String>("module-path", "I", "Module search directory", "");
+    parser.option::<String>("library", "l", "Native library", "");
+    parser.option::<String>("static-library", "", "Static archive", "");
+    parser.option::<String>("rpath", "", "Runtime library path", "");
+    parser.option::<String>("link-search", "L", "Native library directory", "");
+    parser.option::<String>("path", "", "Path dependency directory", "");
+    parser.flag::<bool>("emit-llvm", "", "Emit LLVM", false);
+    parser.flag::<bool>("debug", "", "Debug information", false);
+    parser.flag::<bool>("verbose", "", "Verbose output", false);
+    parser.flag::<bool>("all-errors", "", "Collect errors", false);
+    parser.flag::<bool>("runtime-zero", "", "Reject C runtime", false);
+    parser.flag::<bool>("deny-unapproved-extern", "", "Reject unapproved ABI", false);
+    parser.flag::<bool>("deny-all-extern", "", "Reject all foreign ABI", false);
+    parser.flag::<bool>("keep-all-functions", "", "Disable pruning", false);
+    parser.flag::<bool>("help", "h", "Show help", false);
+    parser.flag::<bool>("check", "", "Check formatting without writing", false);
+    if !parser.parse() { std::core::panic::fail("invalid or incomplete command-line option"); }
+    let level = option_level(parser.get("opt-level"));
+    if level > 3 { std::core::panic::fail("--opt-level must be 0..3"); }
+    let helpers = parser.get("helpers");
+    if !std::text::string::equals_text(helpers, "macro") && !std::text::string::equals_text(helpers, "function") {
+        std::core::panic::fail("--helpers must be macro or function");
+    }
+    return new CompilerOptions {
+        output: parser.get_string("output"), emit_llvm: parser.get_flag("emit-llvm"),
+        opt_level: level, target: parser.get_string("target"), debug: parser.get_flag("debug"),
+        verbose: parser.get_flag("verbose"), all_errors: parser.get_flag("all-errors"),
+        runtime_zero: parser.get_flag("runtime-zero"),
+        deny_unapproved_extern: parser.get_flag("deny-unapproved-extern"),
+        deny_all_extern: parser.get_flag("deny-all-extern"),
+        keep_all_functions: parser.get_flag("keep-all-functions"),
+        helpers: parser.get_string("helpers"), module_path: parser.get_string("module-path"),
+        library: parser.get_string("library"), link_search: parser.get_string("link-search"),
+        static_library: parser.get_string("static-library"), rpath: parser.get_string("rpath")
+    };
+}

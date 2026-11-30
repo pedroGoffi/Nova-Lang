@@ -1,0 +1,66 @@
+use std::collections::hash_map::HashMap;
+use std::collections::vec::Vec;
+use std::core::option::Option;
+use std::core::types::Size;
+use std::text::interner::{InternId,StringInterner};
+use std::text::string::String;
+
+pub struct Symbol { pub index: Size }
+pub struct TypeId { pub index: Size }
+pub struct Module { pub name: InternId, pub parent: Size }
+pub struct Package { pub name: InternId, pub root: Size }
+
+pub class Scope { names: HashMap<String,Size>, pub parent: Size }
+impl Scope {
+    static fn new(parent: Size) -> Self { return new Scope { names: HashMap::new::<String,Size>(), parent: parent }; }
+    fn define(self: &mut Scope, name: str, symbol: Symbol) -> bool { return self.names.insert(String::from(name), symbol.index); }
+    fn resolve(self: &Scope, name: str) -> Option<Symbol> {
+        let key = String::from(name);
+        match self.names.get(&key) {
+            Some(index) => { return Some(new Symbol { index: index }); }
+            None => { return None; }
+        }
+    }
+}
+
+pub class SymbolTable { pub names: StringInterner, scopes: Vec<Scope>, symbols: Vec<InternId> }
+impl SymbolTable {
+    static fn new() -> Self { return new SymbolTable { names: StringInterner::new(), scopes: Vec::new::<Scope>(), symbols: Vec::new::<InternId>() }; }
+    fn add_scope(self: &mut SymbolTable, parent: Size) -> Size { let id = self.scopes.len(); self.scopes.push(Scope::new(parent)); return id; }
+    fn add_symbol(self: &mut SymbolTable, scope_id: Size, name: str) -> Symbol {
+        let interned = self.names.intern(name); let symbol = new Symbol { index: self.symbols.len() };
+        self.symbols.push(interned);
+        let target_scope = self.scopes.get_mut(scope_id as i64);
+        target_scope.define(name, symbol);
+        return symbol;
+    }
+}
+
+pub class TypeInterner { names: StringInterner, types: Vec<InternId> }
+impl TypeInterner {
+    static fn new() -> Self { return new TypeInterner { names: StringInterner::new(), types: Vec::new::<InternId>() }; }
+    fn intern(self: &mut TypeInterner, name: str) -> TypeId {
+        let value = self.names.intern(name); let id = new TypeId { index: self.types.len() }; self.types.push(value); return id;
+    }
+}
+
+pub class SubstitutionMap { parameters: Vec<Size>, values: Vec<Size> }
+impl SubstitutionMap {
+    static fn new() -> Self { return new SubstitutionMap { parameters: Vec::new::<Size>(), values: Vec::new::<Size>() }; }
+    fn insert(self: &mut SubstitutionMap, parameter: TypeId, value: TypeId) -> bool {
+        let mut index: i64 = 0;
+        while index < self.parameters.len() as i64 {
+            if self.parameters.get(index) == parameter.index { self.values.set(index, value.index); return false; }
+            index += 1;
+        }
+        self.parameters.push(parameter.index); self.values.push(value.index); return true;
+    }
+    fn get(self: &SubstitutionMap, parameter: TypeId) -> Option<TypeId> {
+        let mut index: i64 = 0;
+        while index < self.parameters.len() as i64 {
+            if self.parameters.get(index) == parameter.index { return Some(new TypeId { index: self.values.get(index) }); }
+            index += 1;
+        }
+        return None;
+    }
+}

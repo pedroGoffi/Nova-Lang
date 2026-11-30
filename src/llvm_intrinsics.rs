@@ -4,39 +4,144 @@
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Intrinsic {
-    CopyBytes, MoveBytes, SetBytes, Popcount64, LeadingZeros64,
-    TrailingZeros64, ByteSwap64, ReverseBits64,
-    SqrtF64, AbsF64, FloorF64, CeilF64,
-    HeapAllocate, HeapFree, PointerOffset,
-    TextLength, TextAddress, WriteBytes, ProcessExit, Errno, ClockGetTime, OpenAt, CloseFd, LoadByte,
-    ThreadStart, ThreadStartArg, ThreadJoin, ThreadYield, ThreadCurrent, SleepMillis,
-    WinStdHandle, WinWriteFile, WinExitProcess,
-    NetSocket, NetSetSockOpt, NetBind, NetListen, NetAccept, NetRecv, NetSend,
-    NetGetFlags, NetSetFlags, NetConnect, NetResolve, NetFreeAddresses, NetGetSockOpt, NetPoll, ReadFd, GetEnvAddress, BorrowText, GetRandom,
-    AtomicLoad, AtomicStore, AtomicSwap, AtomicFetchAdd, AtomicFetchSub, AtomicFetchAnd, AtomicFetchOr, AtomicFetchXor, AtomicCompareExchange,
-    ProcessOpen, ProcessReadLine, ProcessEof, ProcessClose,
+    CopyBytes,
+    MoveBytes,
+    SetBytes,
+    Popcount64,
+    LeadingZeros64,
+    TrailingZeros64,
+    ByteSwap64,
+    ReverseBits64,
+    SqrtF64,
+    AbsF64,
+    FloorF64,
+    CeilF64,
+    HeapAllocate,
+    HeapFree,
+    PointerOffset,
+    TextLength,
+    TextAddress,
+    WriteBytes,
+    ProcessExit,
+    Errno,
+    ClockGetTime,
+    OpenAt,
+    CloseFd,
+    LoadByte,
+    ThreadStart,
+    ThreadStartArg,
+    ThreadJoin,
+    ThreadYield,
+    ThreadCurrent,
+    SleepMillis,
+    WinStdHandle,
+    WinWriteFile,
+    WinExitProcess,
+    NetSocket,
+    NetSetSockOpt,
+    NetBind,
+    NetListen,
+    NetAccept,
+    NetRecv,
+    NetSend,
+    NetGetFlags,
+    NetSetFlags,
+    NetConnect,
+    NetResolve,
+    NetFreeAddresses,
+    NetGetSockOpt,
+    NetPoll,
+    ReadFd,
+    GetEnvAddress,
+    BorrowText,
+    GetRandom,
+    AtomicLoad,
+    AtomicStore,
+    AtomicSwap,
+    AtomicFetchAdd,
+    AtomicFetchSub,
+    AtomicFetchAnd,
+    AtomicFetchOr,
+    AtomicFetchXor,
+    AtomicCompareExchange,
+    ProcessOpen,
+    ProcessReadLine,
+    ProcessEof,
+    ProcessClose,
 }
 impl Intrinsic {
     pub const ALL: [Self; 64] = [
-        Self::CopyBytes, Self::MoveBytes, Self::SetBytes, Self::Popcount64,
-        Self::LeadingZeros64, Self::TrailingZeros64, Self::ByteSwap64,
-        Self::ReverseBits64, Self::SqrtF64, Self::AbsF64, Self::FloorF64, Self::CeilF64,
-        Self::HeapAllocate, Self::HeapFree, Self::PointerOffset,
-        Self::TextLength, Self::TextAddress, Self::WriteBytes, Self::ProcessExit, Self::Errno,
-        Self::ClockGetTime, Self::OpenAt, Self::CloseFd, Self::LoadByte,
-        Self::ThreadStart, Self::ThreadStartArg, Self::ThreadJoin, Self::ThreadYield, Self::ThreadCurrent, Self::SleepMillis,
-        Self::WinStdHandle, Self::WinWriteFile, Self::WinExitProcess,
-        Self::NetSocket, Self::NetSetSockOpt, Self::NetBind, Self::NetListen,
-        Self::NetAccept, Self::NetRecv, Self::NetSend, Self::NetGetFlags, Self::NetSetFlags,
-        Self::NetConnect, Self::NetResolve, Self::NetFreeAddresses, Self::NetGetSockOpt, Self::NetPoll,
-        Self::ReadFd, Self::GetEnvAddress, Self::BorrowText, Self::GetRandom,
-        Self::AtomicLoad, Self::AtomicStore, Self::AtomicSwap, Self::AtomicFetchAdd, Self::AtomicFetchSub, Self::AtomicFetchAnd, Self::AtomicFetchOr, Self::AtomicFetchXor, Self::AtomicCompareExchange,
-        Self::ProcessOpen, Self::ProcessReadLine, Self::ProcessEof, Self::ProcessClose,
+        Self::CopyBytes,
+        Self::MoveBytes,
+        Self::SetBytes,
+        Self::Popcount64,
+        Self::LeadingZeros64,
+        Self::TrailingZeros64,
+        Self::ByteSwap64,
+        Self::ReverseBits64,
+        Self::SqrtF64,
+        Self::AbsF64,
+        Self::FloorF64,
+        Self::CeilF64,
+        Self::HeapAllocate,
+        Self::HeapFree,
+        Self::PointerOffset,
+        Self::TextLength,
+        Self::TextAddress,
+        Self::WriteBytes,
+        Self::ProcessExit,
+        Self::Errno,
+        Self::ClockGetTime,
+        Self::OpenAt,
+        Self::CloseFd,
+        Self::LoadByte,
+        Self::ThreadStart,
+        Self::ThreadStartArg,
+        Self::ThreadJoin,
+        Self::ThreadYield,
+        Self::ThreadCurrent,
+        Self::SleepMillis,
+        Self::WinStdHandle,
+        Self::WinWriteFile,
+        Self::WinExitProcess,
+        Self::NetSocket,
+        Self::NetSetSockOpt,
+        Self::NetBind,
+        Self::NetListen,
+        Self::NetAccept,
+        Self::NetRecv,
+        Self::NetSend,
+        Self::NetGetFlags,
+        Self::NetSetFlags,
+        Self::NetConnect,
+        Self::NetResolve,
+        Self::NetFreeAddresses,
+        Self::NetGetSockOpt,
+        Self::NetPoll,
+        Self::ReadFd,
+        Self::GetEnvAddress,
+        Self::BorrowText,
+        Self::GetRandom,
+        Self::AtomicLoad,
+        Self::AtomicStore,
+        Self::AtomicSwap,
+        Self::AtomicFetchAdd,
+        Self::AtomicFetchSub,
+        Self::AtomicFetchAnd,
+        Self::AtomicFetchOr,
+        Self::AtomicFetchXor,
+        Self::AtomicCompareExchange,
+        Self::ProcessOpen,
+        Self::ProcessReadLine,
+        Self::ProcessEof,
+        Self::ProcessClose,
     ];
     pub fn from_name(name: &str) -> Option<Self> {
         // Surface lowering flattens std::abi::llvm::foo to std__abi__llvm__foo.
-        let short = name.strip_prefix("std__abi__llvm__").or_else(||
-            name.rsplit_once("__std__abi__llvm__").map(|(_, suffix)| suffix))?;
+        let short = name.strip_prefix("std__abi__llvm__").or_else(|| {
+            name.rsplit_once("__std__abi__llvm__")
+                .map(|(_, suffix)| suffix)
+        })?;
         match short {
             "copy_bytes" => Some(Self::CopyBytes),
             "move_bytes" => Some(Self::MoveBytes),
@@ -108,12 +213,18 @@ impl Intrinsic {
     }
     pub fn label(self) -> &'static str {
         match self {
-            Self::CopyBytes => "memcpy", Self::MoveBytes => "memmove",
-            Self::SetBytes => "memset", Self::Popcount64 => "ctpop",
-            Self::LeadingZeros64 => "ctlz", Self::TrailingZeros64 => "cttz",
-            Self::ByteSwap64 => "bswap", Self::ReverseBits64 => "bitreverse",
-            Self::SqrtF64 => "sqrt", Self::AbsF64 => "fabs",
-            Self::FloorF64 => "floor", Self::CeilF64 => "ceil",
+            Self::CopyBytes => "memcpy",
+            Self::MoveBytes => "memmove",
+            Self::SetBytes => "memset",
+            Self::Popcount64 => "ctpop",
+            Self::LeadingZeros64 => "ctlz",
+            Self::TrailingZeros64 => "cttz",
+            Self::ByteSwap64 => "bswap",
+            Self::ReverseBits64 => "bitreverse",
+            Self::SqrtF64 => "sqrt",
+            Self::AbsF64 => "fabs",
+            Self::FloorF64 => "floor",
+            Self::CeilF64 => "ceil",
             Self::HeapAllocate => "aligned_alloc",
             Self::HeapFree => "free",
             Self::PointerOffset => "gep",
@@ -135,13 +246,23 @@ impl Intrinsic {
             Self::WinStdHandle => "GetStdHandle",
             Self::WinWriteFile => "WriteFile",
             Self::WinExitProcess => "ExitProcess",
-            Self::NetSocket => "socket", Self::NetSetSockOpt => "setsockopt",
-            Self::NetBind => "bind", Self::NetListen => "listen", Self::NetAccept => "accept",
-            Self::NetRecv => "recv", Self::NetSend => "send",
-            Self::NetGetFlags => "fcntl_getfl", Self::NetSetFlags => "fcntl_setfl",
-            Self::NetConnect => "connect", Self::NetResolve => "getaddrinfo",
-            Self::NetFreeAddresses => "freeaddrinfo", Self::NetGetSockOpt => "getsockopt", Self::NetPoll => "poll",
-            Self::ReadFd => "read", Self::GetEnvAddress => "getenv", Self::BorrowText => "inttoptr",
+            Self::NetSocket => "socket",
+            Self::NetSetSockOpt => "setsockopt",
+            Self::NetBind => "bind",
+            Self::NetListen => "listen",
+            Self::NetAccept => "accept",
+            Self::NetRecv => "recv",
+            Self::NetSend => "send",
+            Self::NetGetFlags => "fcntl_getfl",
+            Self::NetSetFlags => "fcntl_setfl",
+            Self::NetConnect => "connect",
+            Self::NetResolve => "getaddrinfo",
+            Self::NetFreeAddresses => "freeaddrinfo",
+            Self::NetGetSockOpt => "getsockopt",
+            Self::NetPoll => "poll",
+            Self::ReadFd => "read",
+            Self::GetEnvAddress => "getenv",
+            Self::BorrowText => "inttoptr",
             Self::GetRandom => "getrandom",
             Self::AtomicLoad => "atomic_load_i64",
             Self::AtomicStore => "atomic_store_i64",
@@ -156,17 +277,20 @@ impl Intrinsic {
             Self::ProcessReadLine => "fgets",
             Self::ProcessEof => "feof",
             Self::ProcessClose => "pclose",
-
         }
     }
     pub fn signature(self) -> (&'static str, &'static [&'static str]) {
         match self {
             Self::CopyBytes | Self::MoveBytes => ("void", &["ptr", "ptr", "i64"]),
             Self::SetBytes => ("void", &["ptr", "i8", "i64"]),
-            Self::Popcount64 | Self::LeadingZeros64 | Self::TrailingZeros64 |
-            Self::ByteSwap64 | Self::ReverseBits64 => ("i64", &["i64"]),
-            Self::SqrtF64 | Self::AbsF64 | Self::FloorF64 | Self::CeilF64 =>
-                ("double", &["double"]),
+            Self::Popcount64
+            | Self::LeadingZeros64
+            | Self::TrailingZeros64
+            | Self::ByteSwap64
+            | Self::ReverseBits64 => ("i64", &["i64"]),
+            Self::SqrtF64 | Self::AbsF64 | Self::FloorF64 | Self::CeilF64 => {
+                ("double", &["double"])
+            }
             Self::HeapAllocate => ("i64", &["i64", "i64"]),
             Self::HeapFree => ("void", &["i64"]),
             Self::PointerOffset => ("i64", &["i64", "i64"]),
@@ -206,8 +330,12 @@ impl Intrinsic {
             Self::GetRandom => ("i64", &["ptr", "i64", "i32"]),
             Self::AtomicLoad => ("i64", &["ptr", "i32"]),
             Self::AtomicStore => ("void", &["ptr", "i64", "i32"]),
-            Self::AtomicSwap | Self::AtomicFetchAdd | Self::AtomicFetchSub |
-            Self::AtomicFetchAnd | Self::AtomicFetchOr | Self::AtomicFetchXor => ("i64", &["ptr", "i64", "i32"]),
+            Self::AtomicSwap
+            | Self::AtomicFetchAdd
+            | Self::AtomicFetchSub
+            | Self::AtomicFetchAnd
+            | Self::AtomicFetchOr
+            | Self::AtomicFetchXor => ("i64", &["ptr", "i64", "i32"]),
             Self::AtomicCompareExchange => ("i32", &["ptr", "i64", "i64", "i32", "i32"]),
             Self::ProcessOpen => ("i64", &["ptr", "ptr"]),
             Self::ProcessReadLine => ("i64", &["i64", "i32", "i64"]),
@@ -215,25 +343,70 @@ impl Intrinsic {
         }
     }
     pub fn is_atomic(self) -> bool {
-        matches!(self, Self::AtomicLoad | Self::AtomicStore | Self::AtomicSwap |
-            Self::AtomicFetchAdd | Self::AtomicFetchSub | Self::AtomicFetchAnd |
-            Self::AtomicFetchOr | Self::AtomicFetchXor | Self::AtomicCompareExchange)
+        matches!(
+            self,
+            Self::AtomicLoad
+                | Self::AtomicStore
+                | Self::AtomicSwap
+                | Self::AtomicFetchAdd
+                | Self::AtomicFetchSub
+                | Self::AtomicFetchAnd
+                | Self::AtomicFetchOr
+                | Self::AtomicFetchXor
+                | Self::AtomicCompareExchange
+        )
     }
     pub fn is_unsafe(self) -> bool {
-        matches!(self, Self::CopyBytes | Self::MoveBytes | Self::SetBytes |
-            Self::HeapAllocate | Self::HeapFree | Self::PointerOffset |
-            Self::WriteBytes | Self::ProcessExit | Self::ClockGetTime |
-            Self::OpenAt | Self::CloseFd | Self::LoadByte |
-            Self::ThreadStart | Self::ThreadStartArg | Self::ThreadJoin |
-            Self::WinWriteFile | Self::WinExitProcess |
-            Self::NetSocket | Self::NetSetSockOpt | Self::NetBind | Self::NetListen |
-            Self::NetAccept | Self::NetRecv | Self::NetSend |
-            Self::NetGetFlags | Self::NetSetFlags | Self::NetConnect | Self::NetResolve |
-            Self::NetFreeAddresses | Self::NetGetSockOpt | Self::NetPoll | Self::ReadFd | Self::BorrowText | Self::GetRandom |
-            Self::AtomicLoad | Self::AtomicStore | Self::AtomicSwap |
-            Self::AtomicFetchAdd | Self::AtomicFetchSub | Self::AtomicFetchAnd |
-            Self::AtomicFetchOr | Self::AtomicFetchXor | Self::AtomicCompareExchange |
-            Self::ProcessOpen | Self::ProcessReadLine | Self::ProcessEof | Self::ProcessClose)
+        matches!(
+            self,
+            Self::CopyBytes
+                | Self::MoveBytes
+                | Self::SetBytes
+                | Self::HeapAllocate
+                | Self::HeapFree
+                | Self::PointerOffset
+                | Self::WriteBytes
+                | Self::ProcessExit
+                | Self::ClockGetTime
+                | Self::OpenAt
+                | Self::CloseFd
+                | Self::LoadByte
+                | Self::ThreadStart
+                | Self::ThreadStartArg
+                | Self::ThreadJoin
+                | Self::WinWriteFile
+                | Self::WinExitProcess
+                | Self::NetSocket
+                | Self::NetSetSockOpt
+                | Self::NetBind
+                | Self::NetListen
+                | Self::NetAccept
+                | Self::NetRecv
+                | Self::NetSend
+                | Self::NetGetFlags
+                | Self::NetSetFlags
+                | Self::NetConnect
+                | Self::NetResolve
+                | Self::NetFreeAddresses
+                | Self::NetGetSockOpt
+                | Self::NetPoll
+                | Self::ReadFd
+                | Self::BorrowText
+                | Self::GetRandom
+                | Self::AtomicLoad
+                | Self::AtomicStore
+                | Self::AtomicSwap
+                | Self::AtomicFetchAdd
+                | Self::AtomicFetchSub
+                | Self::AtomicFetchAnd
+                | Self::AtomicFetchOr
+                | Self::AtomicFetchXor
+                | Self::AtomicCompareExchange
+                | Self::ProcessOpen
+                | Self::ProcessReadLine
+                | Self::ProcessEof
+                | Self::ProcessClose
+        )
     }
     pub fn declaration(self) -> &'static str {
         match self {
@@ -259,7 +432,9 @@ impl Intrinsic {
             Self::OpenAt => "declare i32 @openat(i32, ptr, i32, i32)\n",
             Self::CloseFd => "declare i32 @close(i32)\n",
             Self::LoadByte => "",
-            Self::ThreadStart | Self::ThreadStartArg => "declare i32 @pthread_create(ptr, ptr, ptr, ptr)\n",
+            Self::ThreadStart | Self::ThreadStartArg => {
+                "declare i32 @pthread_create(ptr, ptr, ptr, ptr)\n"
+            }
             Self::ThreadJoin => "declare i32 @pthread_join(i64, ptr)\n",
             Self::ThreadYield => "declare i32 @sched_yield()\n",
             Self::SleepMillis => "declare i32 @nanosleep(ptr, ptr)\n",
@@ -284,9 +459,15 @@ impl Intrinsic {
             Self::GetEnvAddress => "declare ptr @getenv(ptr)\n",
             Self::BorrowText => "",
             Self::GetRandom => "declare i64 @getrandom(ptr, i64, i32)\n",
-            Self::AtomicLoad | Self::AtomicStore | Self::AtomicSwap |
-            Self::AtomicFetchAdd | Self::AtomicFetchSub | Self::AtomicFetchAnd |
-            Self::AtomicFetchOr | Self::AtomicFetchXor | Self::AtomicCompareExchange => "",
+            Self::AtomicLoad
+            | Self::AtomicStore
+            | Self::AtomicSwap
+            | Self::AtomicFetchAdd
+            | Self::AtomicFetchSub
+            | Self::AtomicFetchAnd
+            | Self::AtomicFetchOr
+            | Self::AtomicFetchXor
+            | Self::AtomicCompareExchange => "",
             Self::ProcessOpen => "declare ptr @popen(ptr, ptr)\n",
             Self::ProcessReadLine => "declare ptr @fgets(ptr, i32, ptr)\n",
             Self::ProcessEof => "declare i32 @feof(ptr)\n",
@@ -298,9 +479,12 @@ impl Intrinsic {
     /// inline/remove it at higher optimization levels or through GC sections.
     pub fn definition(self, symbol: &str) -> String {
         let (result, params) = self.signature();
-        let parameters = params.iter().enumerate()
+        let parameters = params
+            .iter()
+            .enumerate()
             .map(|(i, ty)| format!("{ty} %arg{i}"))
-            .collect::<Vec<_>>().join(", ");
+            .collect::<Vec<_>>()
+            .join(", ");
         let call = match self {
             Self::CopyBytes =>
                 "call void @llvm.memcpy.p0.p0.i64(ptr align 1 %arg0, ptr align 1 %arg1, i64 %arg2, i1 false)\n  ret void".to_string(),
@@ -445,10 +629,14 @@ mod tests {
         let typed = Intrinsic::ThreadStartArg;
         assert_eq!(typed.signature(), ("i32", &["ptr", "ptr", "ptr"][..]));
         assert!(typed.is_unsafe());
-        assert!(typed.definition("std__abi__llvm__thread_start_arg").contains("call i32 @pthread_create"));
-        assert!(Intrinsic::ThreadStart.definition("std__abi__llvm__thread_start")
+        assert!(typed
+            .definition("std__abi__llvm__thread_start_arg")
+            .contains("call i32 @pthread_create"));
+        assert!(Intrinsic::ThreadStart
+            .definition("std__abi__llvm__thread_start")
             .contains("define internal ptr @__nova_llvm_thread_entry"));
-        assert!(Intrinsic::ThreadJoin.definition("std__abi__llvm__thread_join")
+        assert!(Intrinsic::ThreadJoin
+            .definition("std__abi__llvm__thread_join")
             .contains("call i32 @pthread_join"));
     }
     #[test]
@@ -467,7 +655,13 @@ mod tests {
         for item in Intrinsic::ALL {
             assert!(labels.insert(item.label()));
             let (_, params) = item.signature();
-            assert!(!params.is_empty() || matches!(item, Intrinsic::Errno | Intrinsic::ThreadYield | Intrinsic::ThreadCurrent));
+            assert!(
+                !params.is_empty()
+                    || matches!(
+                        item,
+                        Intrinsic::Errno | Intrinsic::ThreadYield | Intrinsic::ThreadCurrent
+                    )
+            );
             assert!(item.definition("unit_test_intrinsic").contains("define "));
         }
         assert!(Intrinsic::from_name("user__abi__llvm__copy_bytes").is_none());
@@ -485,6 +679,9 @@ mod windows_abi_tests {
         assert!(handle.contains("@GetStdHandle(i32 %arg0)"));
         assert!(write.contains("@WriteFile(ptr %handle"));
         assert!(exit.contains("@ExitProcess(i32 %arg0)"));
-        assert!(!write.contains("@write("), "Windows must not inherit Linux write(2)");
+        assert!(
+            !write.contains("@write("),
+            "Windows must not inherit Linux write(2)"
+        );
     }
 }

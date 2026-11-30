@@ -1,0 +1,254 @@
+use std::core;
+use std::core::types::Size;
+use std::core::value::Display;
+use std::collections::vec::Vec;
+use std::error::error::Error;
+use std::error::result::Result;
+use std::io::file::read_into;
+use std::memory::raw;
+use std::text::string::String;
+use frontend::parser::parse;
+use frontend::resolver::resolve;
+use frontend::typecheck::check;
+use frontend::lowering::lower;
+use backend::codegen::{compile, BackendModule};
+use frontend::ast::Diagnostic;
+
+pub enum FrontendPhase {
+    Parse,
+    Resolve,
+    Typecheck,
+    Lowering,
+    Codegen
+}
+
+impl Display for FrontendPhase {
+    fn to_string(self: &Self) -> str {
+        match self {
+            FrontendPhase::Parse => { return "parse"; },
+            FrontendPhase::Resolve => { return "resolver"; },
+            FrontendPhase::Typecheck => { return "typecheck"; },
+            FrontendPhase::Lowering => { return "lowering"; },
+            FrontendPhase::Codegen => { return "codegen"; }
+        }
+    }
+}
+
+pub class FrontendReport {
+    pub parse_errors: Size,
+    pub resolver_errors: Size,
+    pub type_errors: Size,
+    pub codegen_errors: Size,
+    pub parse_diagnostics: Vec<Diagnostic>,
+    pub resolver_diagnostics: Vec<Diagnostic>,
+    pub type_diagnostics: Vec<Diagnostic>,
+    pub codegen_diagnostics: Vec<Diagnostic>,
+    pub lowered_functions: Size,
+    pub generated_functions: Size,
+    pub generated_locals: Size,
+    pub resolved_control_targets: Size,
+    pub bytecode_instructions: Size,
+    pub bytecode_constants: Size,
+    summary: String
+}
+
+// The report and backend are one compilation artifact. Keeping both together
+// lets `check` retain diagnostics while `run-selfhost` consumes the exact
+// bytecode that was validated, without lexing/parsing the source twice.
+class FrontendCompilation {
+    report: FrontendReport,
+    backend: BackendModule
+}
+
+impl FrontendReport {
+    pub fn errors_for(self: &Self, phase: FrontendPhase) -> Size {
+        match phase {
+            FrontendPhase::Parse => { return self.parse_errors; },
+            FrontendPhase::Resolve => { return self.resolver_errors; },
+            FrontendPhase::Typecheck => { return self.type_errors; },
+            FrontendPhase::Lowering => { return 0; },
+            FrontendPhase::Codegen => { return self.codegen_errors; }
+        }
+    }
+
+    pub fn total_errors(self: &Self) -> Size {
+        return self.errors_for(FrontendPhase::Parse)
+            + self.errors_for(FrontendPhase::Resolve)
+            + self.errors_for(FrontendPhase::Typecheck)
+            + self.errors_for(FrontendPhase::Codegen);
+    }
+
+    pub fn has_errors(self: &Self) -> bool {
+        return self.total_errors() > 0;
+    }
+
+    pub fn exit_code(self: &Self) -> i32 {
+        if self.has_errors() { return self.total_errors() as i32; }
+        return 0;
+    }
+}
+
+impl Display for FrontendReport {
+    fn to_string(self: &Self) -> str {
+        return self.summary.as_str();
+    }
+}
+
+impl FrontendReport {
+    pub fn describe(self: &Self) -> String {
+        return String::from(self.summary.as_str());
+    }
+}
+
+fn compile_source(source: *const u8) -> FrontendCompilation {
+    let parsed = parse(source);
+    let resolved = resolve(&parsed.program, &parsed.item_spans, &parsed.expressions);
+    let typed = check(&parsed.program, &parsed.expressions, &parsed.types);
+    let lowered = lower(&parsed.program, &parsed.item_spans, &parsed.expressions, &typed.expression_types, &typed.function_signatures);
+    let generated = compile(&lowered);
+    let parse_errors = parsed.errors.len();
+    let resolver_errors = resolved.diagnostics.len();
+    let type_errors = typed.diagnostics.len();
+    let codegen_errors = generated.error_count();
+    let codegen_diagnostics = collect_codegen_diagnostics(&generated);
+    let generated_locals = generated.local_count();
+    let resolved_control_targets = generated.control_target_count();
+    let bytecode_instructions = generated.bytecode_instruction_count();
+    let bytecode_constants = generated.bytecode_constant_count();
+    let summary = format!("frontend errors: parse={}, resolver={}, typecheck={}, codegen={}; lowered functions={}, generated functions={}, locals={}, control targets={}, bytecode instructions={}, bytecode constants={}", parse_errors, resolver_errors, type_errors, codegen_errors, lowered.function_count(), generated.function_count(), generated_locals, resolved_control_targets, bytecode_instructions, bytecode_constants);
+    let report = new FrontendReport {
+        parse_errors: parse_errors,
+        resolver_errors: resolver_errors,
+        type_errors: type_errors,
+        codegen_errors: codegen_errors,
+        parse_diagnostics: parsed.diagnostics,
+        resolver_diagnostics: resolved.diagnostics,
+        type_diagnostics: typed.diagnostics,
+        codegen_diagnostics: codegen_diagnostics,
+        lowered_functions: lowered.function_count(),
+        generated_functions: generated.function_count(),
+        generated_locals: generated_locals,
+        resolved_control_targets: resolved_control_targets,
+        bytecode_instructions: bytecode_instructions,
+        bytecode_constants: bytecode_constants,
+        summary: summary
+    };
+    return new FrontendCompilation { report: report, backend: generated };
+}
+
+pub fn analyze(source: *const u8) -> FrontendReport {
+    let compilation = compile_source(source);
+    return compilation.report;
+}
+
+fn print_report(report: &FrontendReport) -> i32 {
+    println!("{}", report.to_string());
+    print_diagnostics(FrontendPhase::Parse, &report.parse_diagnostics);
+    print_diagnostics(FrontendPhase::Resolve, &report.resolver_diagnostics);
+    print_diagnostics(FrontendPhase::Typecheck, &report.type_diagnostics);
+    print_diagnostics(FrontendPhase::Codegen, &report.codegen_diagnostics);
+    return report.exit_code();
+}
+
+fn collect_codegen_diagnostics(module: &BackendModule) -> Vec<Diagnostic> {
+    let mut diagnostics = Vec::new::<Diagnostic>();
+    let mut index: Size = 0;
+    while index < module.error_count() {
+        diagnostics.push(module.diagnostic_at(index));
+        index += 1;
+    }
+    return diagnostics;
+}
+
+fn print_diagnostics(phase: FrontendPhase, diagnostics: &Vec<Diagnostic>) -> () {
+    let mut index: i64 = 0;
+    while index < diagnostics.len() as i64 {
+        let diagnostic: &Diagnostic = diagnostics.get_ref(index);
+        println!("{}:{}:{}:{}: {}", phase.to_string(), diagnostic.span.start_line, diagnostic.span.start_column, diagnostic.span.end_column, diagnostic.message.as_str());
+        index += 1;
+    }
+    return;
+}
+
+
+#[unsafe]
+pub fn analyze_source(source: str) -> FrontendReport {
+    return analyze(core::address(source) as (*const u8));
+}
+
+#[unsafe]
+pub fn analyze_text(source: str) -> i32 {
+    let report = analyze_source(source);
+    return print_report(&report);
+}
+
+// Execution uses the same compilation artifact that produced its diagnostics,
+// so the lexer, parser and backend run exactly once per CLI invocation.
+#[unsafe]
+pub fn execute_text(source: str) -> i32 {
+    let compilation = compile_source(core::address(source) as (*const u8));
+    if compilation.report.has_errors() { return print_report(&compilation.report); }
+    let execution = compilation.backend.execute_function(0);
+    if !execution.valid {
+        let mut index: i64 = 0;
+        while index < execution.errors.len() as i64 {
+            let error = execution.errors.get_ref(index);
+            eprintln!("runtime: {}", error.as_str());
+            index += 1;
+        }
+        return 1;
+    }
+    match execution.value {
+        Some(value) => { println!("{}", value.as_str()); },
+        None => { println!("unit"); }
+    }
+    return 0;
+}
+
+// Temporary bridge until std exposes a streaming reader to user packages.
+// The policy is named and checked, rather than silently truncating input.
+const SOURCE_CAPACITY: Size = 1024 * 1024;
+const SOURCE_READ_FAILURE: i32 = -1;
+const SOURCE_LIMIT_FAILURE: i32 = -27;
+
+fn read_source(path: str) -> Result<String,Error> {
+    let buffer: *mut u8 = unsafe { raw::alloc_elements::<u8>(SOURCE_CAPACITY + 1) };
+    let count = read_into(path, buffer, SOURCE_CAPACITY);
+    if count < 0 {
+        unsafe { raw::deallocate_bytes(buffer); }
+        return Err(Error::new(SOURCE_READ_FAILURE, "could not read file"));
+    }
+    if count as Size == SOURCE_CAPACITY {
+        unsafe { raw::deallocate_bytes(buffer); }
+        return Err(Error::new(SOURCE_LIMIT_FAILURE, "source exceeds selfhost input capacity"));
+    }
+    let terminator: *mut u8 = unsafe { raw::element_at::<u8>(buffer, count as Size) };
+    unsafe { *terminator = 0; }
+    let source: str = unsafe { core::borrow(buffer as Size) };
+    let result: String = String::from(source);
+    unsafe { raw::deallocate_bytes(buffer); }
+    return Ok(result);
+}
+
+pub fn analyze_file(path: str) -> i32 {
+    let contents: Result<String,Error> = read_source(path);
+    match contents {
+        Ok(source) => { return unsafe { analyze_text(source.as_str()) }; }
+        Err(error) => {
+            eprintln!("nova: could not read '{}': {}", path, error);
+            return 1;
+        }
+    }
+}
+
+pub fn execute_file(path: str) -> i32 {
+    let contents: Result<String,Error> = read_source(path);
+    match contents {
+        Ok(source) => { return unsafe { execute_text(source.as_str()) }; }
+        Err(error) => {
+            eprintln!("nova: could not read '{}': {}", path, error);
+            return 1;
+        }
+    }
+}
+

@@ -1,0 +1,26 @@
+use std::core::types::Size;
+
+// Runtime values are deliberately independent from Nova's host representation.
+// A future parser/compiler can lower source literals directly into these values.
+pub enum Value {
+    INT(i64),
+    BOOL(bool),
+    TEXT(str),
+    OBJECT(Size),
+    NIL
+}
+
+// Public bytecode ISA. Jump operands are absolute instruction indexes.
+pub enum Instruction {
+    CONSTANT(Value),
+    ADD, SUB, MUL, DIV, MOD, NEG,
+    NOT, AND, OR,
+    EQ, NE, LT, LE, GT, GE,
+    POP, DUP, SWAP,
+    LOAD_GLOBAL(Size), STORE_GLOBAL(Size),
+    LOAD_LOCAL(Size), STORE_LOCAL(Size),
+    NEW_OBJECT(Size), GET_FIELD(Size), SET_FIELD(Size),
+    JUMP(Size), JUMP_IF_ZERO(Size), JUMP_IF_NOT_ZERO(Size),
+    CALL(Size, Size, Size), RETURN, RETURN_VALUE,
+    PRINT, PRINT_LINE, HALT
+}

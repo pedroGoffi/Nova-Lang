@@ -1,0 +1,393 @@
+use std::core;
+use std::core::types::Size;
+use std::collections::vec::Vec;
+use std::text::string::String;
+use frontend::ast::{Program, Item, Function, TypeRef, Expr, Stmt, Span, Diagnostic, DiagnosticSeverity};
+use frontend::parser::parse;
+
+pub enum SemanticType {
+    Unknown,
+    Integer,
+    Float,
+    Boolean,
+    Text,
+    Unit,
+    Array,
+    Applied(String, Vec<SemanticType>),
+    Reference,
+    Pointer,
+    Function,
+    Named(String)
+}
+
+impl SemanticType {
+    pub fn duplicate(self: &Self) -> SemanticType {
+        match self {
+            SemanticType::Unknown => { return SemanticType::Unknown; },
+            SemanticType::Integer => { return SemanticType::Integer; },
+            SemanticType::Float => { return SemanticType::Float; },
+            SemanticType::Boolean => { return SemanticType::Boolean; },
+            SemanticType::Text => { return SemanticType::Text; },
+            SemanticType::Unit => { return SemanticType::Unit; },
+            SemanticType::Array => { return SemanticType::Array; },
+            SemanticType::Applied(name, arguments) => {
+                let mut copied = Vec::new::<SemanticType>();
+                let mut index: i64 = 0;
+                while index < arguments.len() as i64 { let argument: &SemanticType = arguments.get_ref(index); copied.push(argument.duplicate()); index += 1; }
+                return SemanticType::Applied(String::from(name.as_str()), copied);
+            },
+            SemanticType::Reference => { return SemanticType::Reference; },
+            SemanticType::Pointer => { return SemanticType::Pointer; },
+            SemanticType::Function => { return SemanticType::Function; },
+            SemanticType::Named(name) => { return SemanticType::Named(String::from(name.as_str())); }
+        }
+    }
+
+    pub static fn from_name(name: str) -> SemanticType {
+        if std::text::string::equals_text(name, "i64") { return SemanticType::Integer; }
+        if std::text::string::equals_text(name, "f64") { return SemanticType::Float; }
+        if std::text::string::equals_text(name, "bool") { return SemanticType::Boolean; }
+        if std::text::string::equals_text(name, "String") { return SemanticType::Text; }
+        if std::text::string::equals_text(name, "unit") { return SemanticType::Unit; }
+        return SemanticType::Named(String::from(name));
+    }
+
+    fn is_unknown(self: &Self) -> bool {
+        match self { SemanticType::Unknown => { return true; }, _ => { return false; } }
+    }
+
+    fn compatible(self: &Self, other: &Self) -> bool {
+        if self.is_unknown() || other.is_unknown() { return true; }
+        return std::text::string::equals_text(self.to_string(), other.to_string());
+    }
+}
+
+impl std::core::value::Display for SemanticType {
+    fn to_string(self: &Self) -> str {
+        match self {
+            SemanticType::Unknown => { return "unknown"; },
+            SemanticType::Integer => { return "i64"; },
+            SemanticType::Float => { return "f64"; },
+            SemanticType::Boolean => { return "bool"; },
+            SemanticType::Text => { return "String"; },
+            SemanticType::Unit => { return "unit"; },
+            SemanticType::Array => { return "array"; },
+            SemanticType::Applied(name, arguments) => {
+                if arguments.len() == 0 { return name.as_str(); }
+                return name.as_str();
+            },
+            SemanticType::Reference => { return "reference"; },
+            SemanticType::Pointer => { return "pointer"; },
+            SemanticType::Function => { return "function"; },
+            SemanticType::Named(name) => { return name.as_str(); }
+        }
+    }
+}
+
+// A deliberately small, explicit type-checking pass.  It is independent from
+// name resolution and can grow into the full Nova type system without making
+// the parser responsible for semantic decisions.
+pub class TypedBinding {
+    pub name: String,
+    pub ty: SemanticType
+}
+
+pub class TypedScope {
+    pub bindings: Vec<TypedBinding>
+}
+
+impl TypedScope {
+    pub static fn new() -> TypedScope {
+        return new TypedScope { bindings: Vec::new::<TypedBinding>() };
+    }
+}
+
+pub class TypeCheckResult {
+    pub diagnostics: Vec<Diagnostic>,
+    pub expression_types: Vec<SemanticType>,
+    pub function_signatures: Vec<FunctionSignature>
+}
+
+pub class FunctionSignature {
+    pub name: String,
+    pub parameters: Vec<SemanticType>,
+    pub result: SemanticType
+}
+
+pub class TypeChecker {
+    diagnostics: Vec<Diagnostic>,
+    scopes: Vec<TypedScope>,
+    signatures: Vec<FunctionSignature>
+}
+
+impl TypeChecker {
+    pub static fn new() -> TypeChecker {
+        return new TypeChecker { diagnostics: Vec::new::<Diagnostic>(), scopes: Vec::new::<TypedScope>(), signatures: Vec::new::<FunctionSignature>() };
+    }
+
+    fn error(self: &mut Self, message: str) -> () {
+        self.diagnostics.push(new Diagnostic { severity: DiagnosticSeverity::Error, message: String::from(message), span: Span::unknown() });
+        return;
+    }
+
+    fn lookup(self: &Self, name: str) -> SemanticType {
+        let mut scope_index: i64 = self.scopes.len() as i64 - 1;
+        while scope_index >= 0 {
+            let current_scope: &TypedScope = self.scopes.get_ref(scope_index);
+            let mut index: i64 = current_scope.bindings.len() as i64 - 1;
+            while index >= 0 {
+                let binding: &TypedBinding = current_scope.bindings.get_ref(index);
+                if std::text::string::equals_text(binding.name.as_str(), name) { return binding.ty.duplicate(); }
+                index -= 1;
+            }
+            scope_index -= 1;
+        }
+        return SemanticType::Unknown;
+    }
+
+    fn push_scope(self: &mut Self) -> () {
+        self.scopes.push(TypedScope::new());
+        return;
+    }
+
+    fn pop_scope(self: &mut Self) -> () {
+        if self.scopes.len() > 0 { self.scopes.pop(); }
+        return;
+    }
+
+    fn bind(self: &mut Self, name: String, ty: SemanticType) -> () {
+        if self.scopes.len() == 0 { return; }
+        let index = self.scopes.len() - 1;
+        let current_scope = self.scopes.get_mut(index as i64);
+        current_scope.bindings.push(new TypedBinding { name: name, ty: ty });
+        return;
+    }
+
+    fn type_ref_name(self: &Self, ty: &TypeRef, types: &Vec<TypeRef>) -> SemanticType {
+        match ty {
+            TypeRef::Named(name) => { return SemanticType::from_name(name.as_str()); },
+            TypeRef::Applied(name, arguments) => {
+                let mut resolved = Vec::new::<SemanticType>();
+                let mut index: i64 = 0;
+                while index < arguments.len() as i64 {
+                    let type_id = arguments.get(index);
+                    if type_id < types.len() { resolved.push(self.type_ref_name(types.get_ref(type_id as i64), types)); }
+                    index += 1;
+                }
+                return SemanticType::Applied(String::from(name.as_str()), resolved);
+            },
+            TypeRef::Slice(_) => { return SemanticType::Array; },
+            TypeRef::Array(_, _) => { return SemanticType::Array; },
+            TypeRef::Pointer(_, _) => { return SemanticType::Pointer; },
+            TypeRef::Reference(_, _) => { return SemanticType::Reference; },
+            TypeRef::Function(_, _) => { return SemanticType::Function; }
+        }
+    }
+
+    fn collect_function(self: &mut Self, name: String, parameters: &Vec<Param>, result: &TypeRef, type_arena: &Vec<TypeRef>) -> () {
+        let mut parameter_types = Vec::new::<SemanticType>();
+        let mut index: i64 = 0;
+        while index < parameters.len() as i64 {
+            let parameter = parameters.get_ref(index);
+            parameter_types.push(self.type_ref_name(&parameter.ty, type_arena));
+            index += 1;
+        }
+        self.signatures.push(new FunctionSignature { name: name, parameters: parameter_types, result: self.type_ref_name(result, type_arena) });
+        return;
+    }
+
+    fn infer_call(self: &mut Self, name: str, args: &Vec<Expr>, expressions: &Vec<Expr>, type_arena: &Vec<TypeRef>) -> SemanticType {
+        let mut signature_index: i64 = 0;
+        while signature_index < self.signatures.len() as i64 {
+            let signature: &FunctionSignature = self.signatures.get_ref(signature_index);
+            if std::text::string::equals_text(signature.name.as_str(), name) {
+                if args.len() != signature.parameters.len() { self.error("function argument count does not match signature"); }
+                let mut index: i64 = 0;
+                while index < args.len() as i64 {
+                    let actual = self.infer(args.get_ref(index), expressions, type_arena);
+                    if index < signature.parameters.len() as i64 {
+                        let expected = signature.parameters.get_ref(index);
+                        if !expected.compatible(&actual) { self.error("function argument type does not match signature"); }
+                    }
+                    index += 1;
+                }
+                return signature.result.duplicate();
+            }
+            signature_index += 1;
+        }
+        let mut index: i64 = 0;
+        while index < args.len() as i64 { self.infer(args.get_ref(index), expressions, type_arena); index += 1; }
+        return SemanticType::Unknown;
+    }
+
+    fn infer(self: &mut Self, expression: &Expr, expressions: &Vec<Expr>, type_arena: &Vec<TypeRef>) -> SemanticType {
+        match expression {
+            Expr::Int(_) => { return SemanticType::Integer; },
+            Expr::Float(_) => { return SemanticType::Float; },
+            Expr::Bool(_) => { return SemanticType::Boolean; },
+            Expr::Str(_) => { return SemanticType::Text; },
+            Expr::Unit => { return SemanticType::Unit; },
+            Expr::Var(name) => { return self.lookup(name.as_str()); },
+            Expr::Cast(child, target) => {
+                if *child < expressions.len() { self.infer(expressions.get_ref(*child as i64), expressions, type_arena); }
+                return self.type_ref_name(target, type_arena);
+            },
+            Expr::Unary(_, child) => {
+                if *child < expressions.len() { return self.infer(expressions.get_ref(*child as i64), expressions, type_arena); }
+                return SemanticType::Unknown;
+            },
+            Expr::Binary(left, op, right) => {
+                let left_type = if *left < expressions.len() { self.infer(expressions.get_ref(*left as i64), expressions, type_arena) } else { SemanticType::Unknown };
+                let right_type = if *right < expressions.len() { self.infer(expressions.get_ref(*right as i64), expressions, type_arena) } else { SemanticType::Unknown };
+                if !left_type.compatible(&right_type) { self.error("binary operands have incompatible types"); }
+                match op {
+                    frontend::ast::BinaryOp::Eq => { return SemanticType::Boolean; },
+                    frontend::ast::BinaryOp::Ne => { return SemanticType::Boolean; },
+                    frontend::ast::BinaryOp::Lt => { return SemanticType::Boolean; },
+                    frontend::ast::BinaryOp::Le => { return SemanticType::Boolean; },
+                    frontend::ast::BinaryOp::Gt => { return SemanticType::Boolean; },
+                    frontend::ast::BinaryOp::Ge => { return SemanticType::Boolean; },
+                    frontend::ast::BinaryOp::And => { return SemanticType::Boolean; },
+                    frontend::ast::BinaryOp::Or => { return SemanticType::Boolean; },
+                    _ => { return left_type; }
+                }
+            },
+            Expr::Index(base, index) => {
+                if *base < expressions.len() { self.infer(expressions.get_ref(*base as i64), expressions, type_arena); }
+                if *index < expressions.len() { self.infer(expressions.get_ref(*index as i64), expressions, type_arena); }
+                return SemanticType::Unknown;
+            },
+            Expr::Array(values) => {
+                return SemanticType::Array;
+            },
+            Expr::Call(name, args) => { return self.infer_call(name.as_str(), args, expressions, type_arena); },
+            Expr::MethodCall(_, _, _, _) => { return SemanticType::Unknown; },
+            _ => { return SemanticType::Unknown; }
+        }
+    }
+
+    fn check_statement(self: &mut Self, statement: &Stmt, expected: &SemanticType, expressions: &Vec<Expr>, type_arena: &Vec<TypeRef>) -> () {
+        match statement {
+            Stmt::Let(name, _, declared_type, value, _) => {
+                let actual = self.infer(value, expressions, type_arena);
+                match declared_type {
+                    Some(ty) => {
+                        let declared = self.type_ref_name(ty, type_arena);
+                        if !declared.compatible(&actual) { self.error("initializer type does not match declaration"); }
+                        self.bind(String::from(name.as_str()), declared);
+                    },
+                    None => { self.bind(String::from(name.as_str()), actual); }
+                }
+            },
+            Stmt::Return(value) => {
+                match value {
+                    Some(expression) => { let actual = self.infer(expression, expressions, type_arena); if !expected.compatible(&actual) { self.error("return type does not match function result"); } },
+                    None => { let unit_type = SemanticType::Unit; if !expected.compatible(&unit_type) { self.error("missing return value"); } }
+                }
+            },
+            Stmt::Set(name, value) => {
+                let actual = self.infer(value, expressions, type_arena);
+                let declared = self.lookup(name.as_str());
+                if !declared.compatible(&actual) { self.error("assigned value has incompatible type"); }
+            },
+            Stmt::Expr(expression) => { self.infer(expression, expressions, type_arena); },
+            Stmt::Tail(expression) => { self.infer(expression, expressions, type_arena); },
+            Stmt::If(condition, then_body, else_body) => {
+                self.infer(condition, expressions, type_arena);
+                self.push_scope();
+                self.check_block(then_body, expected, expressions, type_arena);
+                self.pop_scope();
+                match else_body {
+                    Some(body) => { self.push_scope(); self.check_block(body, expected, expressions, type_arena); self.pop_scope(); },
+                    None => {}
+                }
+            },
+            Stmt::While(condition, body) => {
+                self.infer(condition, expressions, type_arena);
+                self.push_scope(); self.check_block(body, expected, expressions, type_arena); self.pop_scope();
+            },
+            Stmt::Loop(body) => { self.push_scope(); self.check_block(body, expected, expressions, type_arena); self.pop_scope(); },
+            Stmt::Unsafe(body) => { self.push_scope(); self.check_block(body, expected, expressions, type_arena); self.pop_scope(); },
+            Stmt::For(name, start, end, body) => {
+                self.infer(start, expressions, type_arena); self.infer(end, expressions, type_arena);
+                self.push_scope(); self.bind(String::from(name.as_str()), SemanticType::Integer);
+                self.check_block(body, expected, expressions, type_arena); self.pop_scope();
+            },
+            Stmt::ForEach(name, iterable, body) => {
+                self.infer(iterable, expressions, type_arena);
+                self.push_scope(); self.bind(String::from(name.as_str()), SemanticType::Unknown);
+                self.check_block(body, expected, expressions, type_arena); self.pop_scope();
+            },
+            _ => {}
+        }
+        return;
+    }
+
+    fn check_block(self: &mut Self, body: &Vec<Stmt>, expected: &SemanticType, expressions: &Vec<Expr>, type_arena: &Vec<TypeRef>) -> () {
+        let mut index: i64 = 0;
+        while index < body.len() as i64 { self.check_statement(body.get_ref(index), expected, expressions, type_arena); index += 1; }
+        return;
+    }
+
+    fn check_function(self: &mut Self, function: &Function, expressions: &Vec<Expr>, type_arena: &Vec<TypeRef>) -> () {
+        self.scopes.clear();
+        self.push_scope();
+        let mut index: i64 = 0;
+        while index < function.params.len() as i64 {
+            let parameter = function.params.get_ref(index);
+            let parameter_type = self.type_ref_name(&parameter.ty, type_arena);
+            self.bind(String::from(parameter.name.as_str()), parameter_type);
+            index += 1;
+        }
+        let expected = self.type_ref_name(&function.result, type_arena);
+        self.check_block(&function.body, &expected, expressions, type_arena);
+        self.pop_scope();
+    }
+
+    pub fn check(self: &mut Self, program: &Program, expressions: &Vec<Expr>, type_arena: &Vec<TypeRef>) -> () {
+        let mut index: i64 = 0;
+        while index < program.items.len() as i64 {
+            let item = program.items.get_ref(index);
+            match item {
+                Item::Function(function) => { self.collect_function(String::from(function.name.as_str()), &function.params, &function.result, type_arena); },
+                Item::Extern(function) => { self.collect_function(String::from(function.name.as_str()), &function.params, &function.result, type_arena); },
+                _ => {}
+            }
+            index += 1;
+        }
+        index = 0;
+        while index < program.items.len() as i64 {
+            let item = program.items.get_ref(index);
+            match item { Item::Function(function) => { self.check_function(function, expressions, type_arena); }, _ => {} }
+            index += 1;
+        }
+        return;
+    }
+
+    pub fn finish(self: Self, expression_types: Vec<SemanticType>) -> TypeCheckResult {
+        let diagnostics = self.diagnostics;
+        let signatures = self.signatures;
+        return new TypeCheckResult { diagnostics: diagnostics, expression_types: expression_types, function_signatures: signatures };
+    }
+}
+
+pub fn check(program: &Program, expressions: &Vec<Expr>, type_arena: &Vec<TypeRef>) -> TypeCheckResult {
+    let mut checker = TypeChecker::new();
+    checker.check(program, expressions, type_arena);
+    let mut expression_types = Vec::new::<SemanticType>();
+    let mut index: i64 = 0;
+    while index < expressions.len() as i64 {
+        expression_types.push(checker.infer(expressions.get_ref(index), expressions, type_arena));
+        index += 1;
+    }
+    return checker.finish(expression_types);
+}
+
+#[unsafe]
+pub fn typecheck_example() -> Size {
+    let source: str = "fn add(left: i64, right: i64) -> i64 { return left + right; } fn main() -> i64 { return add(true, 1); }";
+    let parsed = parse(core::address(source) as (*const u8));
+    let result = check(&parsed.program, &parsed.expressions, &parsed.types);
+    println!("type diagnostics: {}", result.diagnostics.len());
+    return result.diagnostics.len();
+}

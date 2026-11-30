@@ -24,13 +24,21 @@ pub struct Program {
 #[derive(Debug, Clone, Copy)]
 pub enum FunctionKind {
     Defined,
+    /// Compiler-generated lazy accessor for module-level runtime storage.
+    GlobalGet {
+        mutable: bool,
+    },
+    /// Compiler-generated synchronized whole-value assignment.
+    GlobalSet,
     External,
     CompilerIntrinsic(crate::intrinsics::Intrinsic),
     LlvmIntrinsic(crate::llvm_intrinsics::Intrinsic),
     JsonWriter(StructId),
     JsonReader(StructId),
     JsonToString(StructId),
-    DynMethod { slot: usize },
+    DynMethod {
+        slot: usize,
+    },
 }
 #[derive(Debug, Clone)]
 pub struct Function {
@@ -122,9 +130,17 @@ pub enum ExprKind {
     Unit,
     Zero,
     /// Branches assign the same synthetic local without ever moving fields.
-    If { condition: Box<Expr>, then_body: Vec<Stmt>, else_body: Vec<Stmt>, result: Option<LocalId> },
+    If {
+        condition: Box<Expr>,
+        then_body: Vec<Stmt>,
+        else_body: Vec<Stmt>,
+        result: Option<LocalId>,
+    },
     /// A scoped expression; its final value is moved to an outer result local.
-    Block { body: Vec<Stmt>, result: Option<LocalId> },
+    Block {
+        body: Vec<Stmt>,
+        result: Option<LocalId>,
+    },
     Local(LocalId),
     Unary(UnaryOp, Box<Expr>),
     Binary(Box<Expr>, BinaryOp, Box<Expr>),
@@ -139,26 +155,45 @@ pub enum ExprKind {
     TakeMatchField(Box<Expr>, usize),
     Array(Vec<Expr>),
     Index(Box<Expr>, Box<Expr>),
+    Slice {
+        value: Box<Expr>,
+        start: Box<Expr>,
+        end: Box<Expr>,
+    },
     /// Consumes one element of a fixed array. The ownership pass only creates
     /// this form for a direct array local; MIR clears that slot's drop flag.
     MoveIndex(Box<Expr>, Box<Expr>),
     /// Compiler-generated cleanup for a fixed array of owned structs.
     /// Consumes each element exactly once when its root is still live.
-    DropArray { root: LocalId, element: TypeId, len: usize, drop_fn: FunctionId },
+    DropArray {
+        root: LocalId,
+        element: TypeId,
+        len: usize,
+        drop_fn: FunctionId,
+    },
     /// Drops direct owning struct fields independently, honoring field move flags.
     /// `fields` is stored in reverse declaration order.
-    DropStruct { root: LocalId, fields: Vec<(usize, FunctionId)> },
+    DropStruct {
+        root: LocalId,
+        fields: Vec<(usize, FunctionId)>,
+    },
     AddressOf {
         place: Place,
         mutable: bool,
     },
     Deref(Box<Expr>),
     /// Consumes one owning field while preserving the rest of its aggregate.
-    MoveField { root: LocalId, index: usize },
+    MoveField {
+        root: LocalId,
+        index: usize,
+    },
     /// Consumes an owned local. MIR clears its drop flag after producing the value.
     MoveLocal(LocalId),
     Cast(Box<Expr>),
-    DynObjectRef { value: Box<Expr>, trait_key: String },
+    DynObjectRef {
+        value: Box<Expr>,
+        trait_key: String,
+    },
 }
 #[derive(Clone)]
 struct Signature {
@@ -241,10 +276,17 @@ impl<'a> Resolver<'a> {
         use ast::Expr as A;
         match value {
             A::Var(name) => {
-                let root = self.find_local(name)
+                let root = self
+                    .find_local(name)
                     .ok_or_else(|| format!("unknown local '{name}'"))?;
-                Ok((Place { root, projections: Vec::new() }, self.locals[root].ty,
-                    self.locals[root].mutable))
+                Ok((
+                    Place {
+                        root,
+                        projections: Vec::new(),
+                    },
+                    self.locals[root].ty,
+                    self.locals[root].mutable,
+                ))
             }
             A::Deref(parent) => {
                 let (mut place, parent_ty, _) = self.place(parent)?;
@@ -267,14 +309,19 @@ impl<'a> Resolver<'a> {
                     TypeKind::Struct(sid) => (sid, binding_mutable),
                     TypeKind::Reference { element, mutable } => {
                         let TypeKind::Struct(sid) = self.types.kind(element) else {
-                            return Err(format!("cannot borrow field '{name}' of non-struct reference"));
+                            return Err(format!(
+                                "cannot borrow field '{name}' of non-struct reference"
+                            ));
                         };
                         place.projections.push(PlaceProjection::Deref);
                         (sid, mutable)
                     }
                     _ => return Err(format!("cannot borrow field '{name}' of non-struct")),
                 };
-                let (index, field) = self.types.structs[sid].fields.iter().enumerate()
+                let (index, field) = self.types.structs[sid]
+                    .fields
+                    .iter()
+                    .enumerate()
                     .find(|(_, field)| field.name == *name)
                     .ok_or_else(|| format!("unknown field '{name}'"))?;
                 let ty = field.ty;
@@ -285,14 +332,23 @@ impl<'a> Resolver<'a> {
                 let (mut place, parent_ty, mutable) = self.place(parent)?;
                 let (element, len, pointer_mutability) = match self.types.kind(parent_ty) {
                     TypeKind::Array { element, len } => (element, Some(len), None),
+                    TypeKind::Slice { element } => (element, None, None),
                     TypeKind::Pointer { element, mutable } => (element, None, Some(mutable)),
+                    TypeKind::Reference { element, .. } => match self.types.kind(element) {
+                        TypeKind::Array { element, len } => (element, Some(len), None),
+                        TypeKind::Slice { element } => (element, None, None),
+                        TypeKind::Pointer { element, mutable } => (element, None, Some(mutable)),
+                        _ => return Err("indexing requires an array or pointer".into()),
+                    },
                     _ => return Err("indexing requires an array or pointer".into()),
                 };
                 let i32_ty = self.types.i32();
                 let index = self.expect(index, i32_ty)?;
                 if let (Some(len), ExprKind::Int(n)) = (len, &index.kind) {
                     if *n < 0 || *n >= len as i128 {
-                        return Err(format!("array borrow index {n} out of bounds (length {len})"));
+                        return Err(format!(
+                            "array borrow index {n} out of bounds (length {len})"
+                        ));
                     }
                 }
                 place.projections.push(PlaceProjection::Index(index));
@@ -304,7 +360,10 @@ impl<'a> Resolver<'a> {
     /// Lower a value block in a fresh lexical scope. The last expression is
     /// deliberately lowered *after* preceding lets so it sees their bindings.
     fn value_branch(
-        &mut self, body: &[ast::Stmt], expected: Option<TypeId>, required: bool,
+        &mut self,
+        body: &[ast::Stmt],
+        expected: Option<TypeId>,
+        required: bool,
     ) -> Result<(Vec<Stmt>, Expr), String> {
         self.scopes.push(HashMap::new());
         let output = (|| {
@@ -315,7 +374,10 @@ impl<'a> Resolver<'a> {
             let statements = self.block(prefix)?;
             let tail = match last {
                 Some(expr) => self.expr(expr, expected)?,
-                None if !required => Expr { ty:self.types.unit(), kind:ExprKind::Unit },
+                None if !required => Expr {
+                    ty: self.types.unit(),
+                    kind: ExprKind::Unit,
+                },
                 None => return Err("if expression branch must yield a value".into()),
             };
             Ok((statements, tail))
@@ -343,36 +405,65 @@ impl<'a> Resolver<'a> {
             A::MethodCall(..) | A::GenericCall(..) | A::GenericStructInit(..) => {
                 return Err("compiler bug: surface expression reached typed HIR".into())
             }
-            A::If { condition, then_body, else_body } => {
+            A::If {
+                condition,
+                then_body,
+                else_body,
+            } => {
                 let bool_ty = self.types.boolean();
                 let condition = self.expect(condition, bool_ty)?;
                 let (mut then_stmts, then_value) = self.value_branch(then_body, expected, true)?;
-                let (mut else_stmts, else_value) = self.value_branch(else_body, Some(then_value.ty), true)?;
+                let (mut else_stmts, else_value) =
+                    self.value_branch(else_body, Some(then_value.ty), true)?;
                 if then_value.ty != else_value.ty {
-                    return Err(format!("if branches disagree: expected {}, got {}",
-                        self.types.display(then_value.ty), self.types.display(else_value.ty)));
+                    return Err(format!(
+                        "if branches disagree: expected {}, got {}",
+                        self.types.display(then_value.ty),
+                        self.types.display(else_value.ty)
+                    ));
                 }
                 let ty = then_value.ty;
-                let result = if ty == self.types.unit() { None } else {
+                let result = if ty == self.types.unit() {
+                    None
+                } else {
                     let local = self.fresh_expression_result(ty)?;
-                    then_stmts.push(Stmt::Set { local, value: then_value });
-                    else_stmts.push(Stmt::Set { local, value: else_value });
+                    then_stmts.push(Stmt::Set {
+                        local,
+                        value: then_value,
+                    });
+                    else_stmts.push(Stmt::Set {
+                        local,
+                        value: else_value,
+                    });
                     Some(local)
                 };
-                (ty, ExprKind::If {
-                    condition: Box::new(condition), then_body:then_stmts,
-                    else_body:else_stmts, result,
-                })
+                (
+                    ty,
+                    ExprKind::If {
+                        condition: Box::new(condition),
+                        then_body: then_stmts,
+                        else_body: else_stmts,
+                        result,
+                    },
+                )
             }
             A::Block(body) => {
                 let (mut statements, tail) = self.value_branch(body, expected, false)?;
                 let ty = tail.ty;
-                let result = if ty == self.types.unit() { None } else {
+                let result = if ty == self.types.unit() {
+                    None
+                } else {
                     let local = self.fresh_expression_result(ty)?;
-                    statements.push(Stmt::Set { local, value:tail });
+                    statements.push(Stmt::Set { local, value: tail });
                     Some(local)
                 };
-                (ty, ExprKind::Block { body:statements, result })
+                (
+                    ty,
+                    ExprKind::Block {
+                        body: statements,
+                        result,
+                    },
+                )
             }
             A::MacroCall(..) => return Err("compiler bug: macro call reached typed HIR".into()),
             A::Cast(inner, target) => {
@@ -394,14 +485,27 @@ impl<'a> Resolver<'a> {
                 }
                 // Raw addresses cross the 64-bit ABI only inside unsafe.
                 // Safe Nova never exposes a pointer as an unchecked integer.
-                if let (TypeKind::Reference { element: borrowed, mutable: borrowed_mut },
-                        TypeKind::Pointer { element: pointed, mutable: pointer_mut }) =
-                    (self.types.kind(inner.ty), self.types.kind(target)) {
+                if let (
+                    TypeKind::Reference {
+                        element: borrowed,
+                        mutable: borrowed_mut,
+                    },
+                    TypeKind::Pointer {
+                        element: pointed,
+                        mutable: pointer_mut,
+                    },
+                ) = (self.types.kind(inner.ty), self.types.kind(target))
+                {
                     if borrowed != pointed {
-                        return Err("raw pointer from borrow must preserve the referenced element type".into());
+                        return Err(
+                            "raw pointer from borrow must preserve the referenced element type"
+                                .into(),
+                        );
                     }
                     if pointer_mut && !borrowed_mut {
-                        return Err("cannot create a mutable raw pointer from a shared borrow".into());
+                        return Err(
+                            "cannot create a mutable raw pointer from a shared borrow".into()
+                        );
                     }
                     if self.unsafe_depth == 0 {
                         return Err("converting a borrow to a raw pointer requires unsafe".into());
@@ -409,7 +513,8 @@ impl<'a> Resolver<'a> {
                 }
                 let pointer_to_word = matches!(self.types.kind(inner.ty), TypeKind::Pointer { .. })
                     && self.types.kind(target) == TypeKind::Primitive(Primitive::Unsigned(64));
-                let word_to_pointer = self.types.kind(inner.ty) == TypeKind::Primitive(Primitive::Unsigned(64))
+                let word_to_pointer = self.types.kind(inner.ty)
+                    == TypeKind::Primitive(Primitive::Unsigned(64))
                     && matches!(self.types.kind(target), TypeKind::Pointer { .. });
                 if (pointer_to_word || word_to_pointer) && self.unsafe_depth == 0 {
                     return Err("pointer-to-address casts require unsafe".into());
@@ -520,11 +625,15 @@ impl<'a> Resolver<'a> {
                 // A string literal is a NUL-terminated byte sequence. In a C
                 // pointer context expose it directly as `*const u8`; otherwise
                 // retain the managed text view used by the standard library.
-                let literal_ty = expected.filter(|expected| matches!(
-                    self.types.kind(*expected),
-                    TypeKind::Pointer { element, mutable: false }
-                        if element == self.types.primitive(Primitive::Unsigned(8))
-                )).unwrap_or_else(|| self.types.string());
+                let literal_ty = expected
+                    .filter(|expected| {
+                        matches!(
+                            self.types.kind(*expected),
+                            TypeKind::Pointer { element, mutable: false }
+                                if element == self.types.primitive(Primitive::Unsigned(8))
+                        )
+                    })
+                    .unwrap_or_else(|| self.types.string());
                 (literal_ty, ExprKind::Str(value))
             }
             A::Var(name) => {
@@ -724,7 +833,8 @@ impl<'a> Resolver<'a> {
                 let match_payload = matches!(value.as_ref(), A::Var(local)
                     if local.starts_with("__nova_match_") && name != "__nova_tag");
                 let value = self.expr(value, None)?;
-                let borrowed_match = matches!(self.types.kind(value.ty), TypeKind::Reference { .. });
+                let borrowed_match =
+                    matches!(self.types.kind(value.ty), TypeKind::Reference { .. });
                 // Field projections on references are implicitly dereferenced,
                 // matching the surface semantics used by borrowed enum matches.
                 let value = match self.types.kind(value.ty) {
@@ -749,19 +859,30 @@ impl<'a> Resolver<'a> {
                         )
                     })?;
                 let payload_ty = self.types.structs[sid].fields[index].ty;
-                if match_payload && !borrowed_match && field_has_drop(self.types, payload_ty, self.signatures) {
+                if match_payload
+                    && !borrowed_match
+                    && field_has_drop(self.types, payload_ty, self.signatures)
+                {
                     // The enum layout stores inactive variants as zeroed
                     // fields. This move is safe only if the active variant
                     // contains ONE owning payload; other fields must be Copy.
-                    let variant_tag = name.strip_prefix("__nova_variant_")
+                    let variant_tag = name
+                        .strip_prefix("__nova_variant_")
                         .and_then(|rest| rest.split_once('_'))
                         .and_then(|(tag, _)| tag.parse::<usize>().ok())
                         .ok_or("invalid compiler-generated enum payload name")?;
-                    let owning_in_variant = self.types.structs[sid].fields.iter()
-                        .filter(|f| f.name.strip_prefix("__nova_variant_")
-                            .and_then(|rest| rest.split_once('_'))
-                            .and_then(|(tag, _)| tag.parse::<usize>().ok()) == Some(variant_tag))
-                        .filter(|f| field_has_drop(self.types, f.ty, self.signatures)).count();
+                    let owning_in_variant = self.types.structs[sid]
+                        .fields
+                        .iter()
+                        .filter(|f| {
+                            f.name
+                                .strip_prefix("__nova_variant_")
+                                .and_then(|rest| rest.split_once('_'))
+                                .and_then(|(tag, _)| tag.parse::<usize>().ok())
+                                == Some(variant_tag)
+                        })
+                        .filter(|f| field_has_drop(self.types, f.ty, self.signatures))
+                        .count();
                     if owning_in_variant != 1 {
                         return Err(format!("matching variant tag {variant_tag} with multiple owning fields is not yet supported"));
                     }
@@ -801,57 +922,118 @@ impl<'a> Resolver<'a> {
             A::Index(value, index) => {
                 let value = self.expr(value, None)?;
                 let element = match self.types.kind(value.ty) {
-                    TypeKind::Array { element, .. } | TypeKind::Pointer { element, .. } => element,
+                    TypeKind::Array { element, .. }
+                    | TypeKind::Slice { element }
+                    | TypeKind::Pointer { element, .. } => element,
+                    TypeKind::Reference { element, .. } => match self.types.kind(element) {
+                        TypeKind::Array { element, .. }
+                        | TypeKind::Slice { element }
+                        | TypeKind::Pointer { element, .. } => element,
+                        _ => return Err("indexing requires an array or pointer".into()),
+                    },
                     _ => return Err("indexing requires an array or pointer".into()),
                 };
                 let i32ty = self.types.i32();
                 let index = self.expect(index, i32ty)?;
                 (element, ExprKind::Index(Box::new(value), Box::new(index)))
             }
+            A::Slice { value, start, end } => {
+                let value = self.expr(value, None)?;
+                let element = match self.types.kind(value.ty) {
+                    TypeKind::Array { element, .. } | TypeKind::Slice { element } => element,
+                    _ => return Err("slicing requires an array or slice".into()),
+                };
+                let i32ty = self.types.i32();
+                let start = self.expect(start, i32ty)?;
+                let end = self.expect(end, i32ty)?;
+                let ty = self.types.intern(TypeKind::Slice { element });
+                (
+                    ty,
+                    ExprKind::Slice {
+                        value: Box::new(value),
+                        start: Box::new(start),
+                        end: Box::new(end),
+                    },
+                )
+            }
             A::AddressOf { mutable, value } => {
                 let (place, element_ty, place_mutable) = self.place(value)?;
                 if *mutable && !place_mutable {
-                    return Err(format!("mutable borrow requires 'let mut {}'",
-                        self.locals[place.root].name));
+                    return Err(format!(
+                        "mutable borrow requires 'let mut {}'",
+                        self.locals[place.root].name
+                    ));
                 }
                 let ty = if let Some(expected) = expected {
                     match self.types.kind(expected) {
-                        TypeKind::Reference { element: _, mutable: want }
-                            if !want && *mutable => return Err("mutable borrow cannot be coerced to shared dyn trait reference".into()),
-                        TypeKind::Reference { element: object, mutable: want }
-                            if want == *mutable
-                                && matches!(self.types.kind(object), TypeKind::TraitObject { .. })
-                                && element_ty != object => {
+                        TypeKind::Reference {
+                            element: _,
+                            mutable: want,
+                        } if !want && *mutable => {
+                            return Err(
+                                "mutable borrow cannot be coerced to shared dyn trait reference"
+                                    .into(),
+                            )
+                        }
+                        TypeKind::Reference {
+                            element: object,
+                            mutable: want,
+                        } if want == *mutable
+                            && matches!(self.types.kind(object), TypeKind::TraitObject { .. })
+                            && element_ty != object =>
+                        {
                             let trait_key = match self.types.kind(object) {
                                 TypeKind::TraitObject { trait_name } => trait_name,
                                 _ => unreachable!(),
                             };
                             let concrete = Expr {
-                                ty: self.types.intern(TypeKind::Reference { element: element_ty, mutable: *mutable }),
-                                kind: ExprKind::AddressOf { place, mutable: *mutable },
+                                ty: self.types.intern(TypeKind::Reference {
+                                    element: element_ty,
+                                    mutable: *mutable,
+                                }),
+                                kind: ExprKind::AddressOf {
+                                    place,
+                                    mutable: *mutable,
+                                },
                             };
                             return Ok(Expr {
                                 ty: expected,
-                                kind: ExprKind::DynObjectRef { value: Box::new(concrete), trait_key },
+                                kind: ExprKind::DynObjectRef {
+                                    value: Box::new(concrete),
+                                    trait_key,
+                                },
                             });
                         }
-                        TypeKind::Pointer { element, mutable: want }
-                            if element == element_ty && want == *mutable => {
+                        TypeKind::Pointer {
+                            element,
+                            mutable: want,
+                        } if element == element_ty && want == *mutable => {
                             if self.unsafe_depth == 0 {
-                                return Err("raw address-of requires unsafe; use a typed borrow &T instead".into());
+                                return Err(
+                                    "raw address-of requires unsafe; use a typed borrow &T instead"
+                                        .into(),
+                                );
                             }
                             expected
                         }
                         _ => self.types.intern(TypeKind::Reference {
-                            element: element_ty, mutable: *mutable,
+                            element: element_ty,
+                            mutable: *mutable,
                         }),
                     }
                 } else {
                     self.types.intern(TypeKind::Reference {
-                        element: element_ty, mutable: *mutable,
+                        element: element_ty,
+                        mutable: *mutable,
                     })
                 };
-                (ty, ExprKind::AddressOf { place, mutable: *mutable })
+                (
+                    ty,
+                    ExprKind::AddressOf {
+                        place,
+                        mutable: *mutable,
+                    },
+                )
             }
             A::Deref(inner) => {
                 let inner = self.expr(inner, None)?;
@@ -889,12 +1071,20 @@ impl<'a> Resolver<'a> {
                 let method = format!("{}__drop", info.name);
                 if let Some(sig) = self.signatures.get(&method) {
                     if sig.params != vec![element] || sig.result != self.types.unit() {
-                        return Err(format!("'{}::drop' must consume {} and return ()",info.name,info.name));
+                        return Err(format!(
+                            "'{}::drop' must consume {} and return ()",
+                            info.name, info.name
+                        ));
                     }
                     return Ok(Some(Stmt::Defer {
                         expr: Expr {
                             ty: self.types.unit(),
-                            kind: ExprKind::DropArray { root: local, element, len, drop_fn: sig.id },
+                            kind: ExprKind::DropArray {
+                                root: local,
+                                element,
+                                len,
+                                drop_fn: sig.id,
+                            },
                         },
                         owner: Some(local),
                     }));
@@ -922,7 +1112,10 @@ impl<'a> Resolver<'a> {
         // structs, emit field-wise cleanup. This is what makes partial moves
         // safe: MIR can skip exactly the fields transferred elsewhere.
         // Custom destructors and arrays keep the established whole-value path.
-        let tagged_enum = info.fields.first().is_some_and(|field| field.name == "__nova_tag");
+        let tagged_enum = info
+            .fields
+            .first()
+            .is_some_and(|field| field.name == "__nova_tag");
         if !info.has_custom_drop && !tagged_enum {
             let mut fields = Vec::new();
             let mut supported = true;
@@ -935,7 +1128,9 @@ impl<'a> Resolver<'a> {
                             fields.push((index, field_signature.id));
                         }
                     }
-                    TypeKind::Array { element, .. } if field_has_drop(self.types, element, self.signatures) => {
+                    TypeKind::Array { element, .. }
+                        if field_has_drop(self.types, element, self.signatures) =>
+                    {
                         supported = false;
                     }
                     _ => {}
@@ -943,7 +1138,13 @@ impl<'a> Resolver<'a> {
             }
             if supported && !fields.is_empty() {
                 return Ok(Some(Stmt::Defer {
-                    expr: Expr { ty: self.types.unit(), kind: ExprKind::DropStruct { root: local, fields } },
+                    expr: Expr {
+                        ty: self.types.unit(),
+                        kind: ExprKind::DropStruct {
+                            root: local,
+                            fields,
+                        },
+                    },
                     owner: Some(local),
                 }));
             }
@@ -953,7 +1154,10 @@ impl<'a> Resolver<'a> {
                 ty: self.types.unit(),
                 kind: ExprKind::Call(
                     signature.id,
-                    vec![Expr { ty: self.locals[local].ty, kind: ExprKind::Local(local) }],
+                    vec![Expr {
+                        ty: self.locals[local].ty,
+                        kind: ExprKind::Local(local),
+                    }],
                 ),
             },
             owner: Some(local),
@@ -981,7 +1185,12 @@ impl<'a> Resolver<'a> {
                 } => {
                     let ty = ty.as_ref().map(|t| self.types.resolve(t)).transpose()?;
                     let init = self.expr(init, ty)?;
-                    let local = self.declare(name, init.ty, *mutable)?;
+                    let local_name = if name == "_" {
+                        format!("__nova_discard_{}", self.locals.len())
+                    } else {
+                        name.clone()
+                    };
+                    let local = self.declare(&local_name, init.ty, *mutable)?;
                     out.push(Stmt::Let { local, init });
                     // A declaration-level explicit defer replaces the
                     // automatic destructor.
@@ -1059,10 +1268,14 @@ impl<'a> Resolver<'a> {
                         .ok_or_else(|| format!("unknown local '{actual_name}'"))?;
                     if replacement.is_some() {
                         let cleanup = self.automatic_cleanup(local)?.ok_or_else(|| {
-                            format!("replace requires a droppable owner; '{actual_name}' has no Drop")
+                            format!(
+                                "replace requires a droppable owner; '{actual_name}' has no Drop"
+                            )
                         })?;
                         let Stmt::Defer { expr, .. } = cleanup else {
-                            return Err("compiler bug: automatic owner cleanup is not a defer".into());
+                            return Err(
+                                "compiler bug: automatic owner cleanup is not a defer".into()
+                            );
                         };
                         // The consuming cleanup moves the old owner. The Set
                         // below then reinitializes the same local.
@@ -1144,7 +1357,9 @@ impl<'a> Resolver<'a> {
                         if let TypeKind::Struct(own) = self.types.kind(field_ty) {
                             let inner = &self.types.structs[own];
                             if inner.is_class
-                                || self.signatures.contains_key(&format!("{}__drop", inner.name))
+                                || self
+                                    .signatures
+                                    .contains_key(&format!("{}__drop", inner.name))
                             {
                                 return Err(format!("overwriting owning field '{field}' through a pointer requires explicit move/destruction semantics"));
                             }
@@ -1361,6 +1576,7 @@ fn field_has_drop(types: &Types, ty: TypeId, signatures: &HashMap<String, Signat
                 owns_field
             }
             TypeKind::Array { element, .. } => visit(types, element, signatures, seen),
+            TypeKind::Slice { .. } => false,
             _ => false,
         }
     }
@@ -1415,7 +1631,11 @@ pub fn lower(program: &ast::Program) -> Result<Program, String> {
 pub fn lower_all_errors(program: &ast::Program) -> Result<Program, Vec<String>> {
     let mut errors = Vec::new();
     lower_impl(program, Some(&mut errors)).map_err(|error| {
-        if errors.is_empty() { vec![error] } else { errors }
+        if errors.is_empty() {
+            vec![error]
+        } else {
+            errors
+        }
     })
 }
 fn lower_impl(
@@ -1459,7 +1679,9 @@ fn lower_impl(
                 derives.contains("Serialize"),
                 derives.contains("Deserialize"),
                 s.is_class,
-                s.attributes.iter().any(|attr| attr.name == "repr" && attr.args.len() == 1 && attr.args[0] == "C"),
+                s.attributes
+                    .iter()
+                    .any(|attr| attr.name == "repr" && attr.args.len() == 1 && attr.args[0] == "C"),
             )?;
             struct_ids.insert(s.name.clone(), id);
         }
@@ -1490,10 +1712,17 @@ fn lower_impl(
             ) => true,
             TypeKind::Pointer { .. } => true,
             TypeKind::Array { element, .. } => c_field_safe(types, element, seen),
+            TypeKind::Slice { .. } => true,
             TypeKind::Struct(id) => {
-                if !types.structs[id].repr_c { return false; }
-                if !seen.insert(id) { return true; }
-                let safe = types.structs[id].fields.iter()
+                if !types.structs[id].repr_c {
+                    return false;
+                }
+                if !seen.insert(id) {
+                    return true;
+                }
+                let safe = types.structs[id]
+                    .fields
+                    .iter()
                     .all(|field| c_field_safe(types, field.ty, seen));
                 seen.remove(&id);
                 safe
@@ -1593,10 +1822,11 @@ fn lower_impl(
                         params.iter().all(|arg| ffi_safe(types, *arg, true))
                             && ffi_safe(types, result, false)
                     }
-                    TypeKind::Reference { .. } | TypeKind::Struct(_) | TypeKind::Array { .. }
-                    | TypeKind::TraitObject { .. } => {
-                        false
-                    }
+                    TypeKind::Reference { .. }
+                    | TypeKind::Struct(_)
+                    | TypeKind::Array { .. }
+                    | TypeKind::Slice { .. }
+                    | TypeKind::TraitObject { .. } => false,
                 }
             }
             if p.iter().any(|ty| !ffi_safe(&types, *ty, true)) || !ffi_safe(&types, r, false) {
@@ -1608,14 +1838,21 @@ fn lower_impl(
             _ => false,
         };
         if let ast::Item::Extern(f) = item {
-            if f.attributes.iter().any(|attr| attr.name == "llvm_intrinsic") {
+            if f.attributes
+                .iter()
+                .any(|attr| attr.name == "llvm_intrinsic")
+            {
                 return Err(format!("error[NOVA-LLVM006]: extern '{name}' cannot be a compiler intrinsic; use a std::abi::llvm function"));
             }
         }
         if let ast::Item::Function(f) = item {
-            if let Some(marker) = f.attributes.iter().find(|attr| attr.name == "llvm_intrinsic") {
-                let is_std_llvm_name = name.starts_with("std__abi__llvm__")
-                    || name.contains("__std__abi__llvm__");
+            if let Some(marker) = f
+                .attributes
+                .iter()
+                .find(|attr| attr.name == "llvm_intrinsic")
+            {
+                let is_std_llvm_name =
+                    name.starts_with("std__abi__llvm__") || name.contains("__std__abi__llvm__");
                 if !is_std_llvm_name {
                     return Err(format!(
                         "error[NOVA-LLVM007]: '{name}' cannot declare a compiler LLVM intrinsic; only std::abi::llvm owns #[llvm_intrinsic(...)]"
@@ -1624,25 +1861,35 @@ fn lower_impl(
                 let intrinsic = crate::llvm_intrinsics::Intrinsic::from_name(name)
                     .ok_or_else(|| format!("error[NOVA-LLVM001]: compiler intrinsic '{name}' is not a builtin of std::abi::llvm"))?;
                 if marker.args.len() != 1 || marker.args[0] != intrinsic.label() {
-                    return Err(format!("error[NOVA-LLVM002]: '{name}' needs #[llvm_intrinsic({})]",intrinsic.label()));
+                    return Err(format!(
+                        "error[NOVA-LLVM002]: '{name}' needs #[llvm_intrinsic({})]",
+                        intrinsic.label()
+                    ));
                 }
                 let (want_result, want_params) = intrinsic.signature();
                 let actual_params = p.iter().map(|id| types.llvm(*id)).collect::<Vec<_>>();
-                if types.llvm(r) != want_result || actual_params.len() != want_params.len() ||
-                   actual_params.iter().zip(want_params.iter()).any(|(got, expected)| got.as_str() != *expected) {
+                if types.llvm(r) != want_result
+                    || actual_params.len() != want_params.len()
+                    || actual_params
+                        .iter()
+                        .zip(want_params.iter())
+                        .any(|(got, expected)| got.as_str() != *expected)
+                {
                     return Err(format!("error[NOVA-LLVM003]: invalid compiler intrinsic signature for '{name}'; expected {want_result}({})",want_params.join(", ")));
                 }
                 let declaration_only = if want_result == "void" {
                     matches!(f.body.as_slice(), [ast::Stmt::Return(None)])
                 } else {
-                    matches!(f.body.as_slice(), [ast::Stmt::Return(Some(ast::Expr::Int(value)))] if value == "0") ||
-                    matches!(f.body.as_slice(), [ast::Stmt::Return(Some(ast::Expr::Float(value)))] if value == "0.0")
+                    matches!(f.body.as_slice(), [ast::Stmt::Return(Some(ast::Expr::Int(value)))] if value == "0")
+                        || matches!(f.body.as_slice(), [ast::Stmt::Return(Some(ast::Expr::Float(value)))] if value == "0.0")
                 };
                 if !declaration_only {
                     return Err(format!("error[NOVA-LLVM004]: '{name}' must have only a declaration marker ('return;' or 'return 0;'); LLVM supplies the implementation"));
                 }
-                if intrinsic.is_unsafe() && !ast::function_is_unsafe(&f.attributes,name)? {
-                    return Err(format!("error[NOVA-LLVM005]: '{name}' must be declared [[unsafe]]"));
+                if intrinsic.is_unsafe() && !ast::function_is_unsafe(&f.attributes, name)? {
+                    return Err(format!(
+                        "error[NOVA-LLVM005]: '{name}' must be declared [[unsafe]]"
+                    ));
                 }
             }
         }
@@ -1801,13 +2048,43 @@ fn lower_impl(
             ast::Item::Function(f) => (
                 &f.name,
                 &f.params,
-                if f.attributes.iter().any(|attr|attr.name=="llvm_intrinsic") {None} else {Some(f.body.as_slice())},
-                if let Some((_trait_key, _method, slot)) = dyn_method_metadata(&f.name) {
+                if f.attributes
+                    .iter()
+                    .any(|attr| attr.name == "llvm_intrinsic")
+                {
+                    None
+                } else {
+                    Some(f.body.as_slice())
+                },
+                if f.attributes
+                    .iter()
+                    .any(|attr| attr.name == "__nova_global_set")
+                {
+                    FunctionKind::GlobalSet
+                } else if let Some(mutable) =
+                    f.attributes
+                        .iter()
+                        .find_map(|attr| match attr.name.as_str() {
+                            "__nova_global" => Some(false),
+                            "__nova_global_mut" => Some(true),
+                            _ => None,
+                        })
+                {
+                    FunctionKind::GlobalGet { mutable }
+                } else if let Some((_trait_key, _method, slot)) = dyn_method_metadata(&f.name) {
                     FunctionKind::DynMethod { slot }
-                } else if f.attributes.iter().any(|attr|attr.name=="llvm_intrinsic") {
-                    FunctionKind::LlvmIntrinsic(crate::llvm_intrinsics::Intrinsic::from_name(&f.name)
-                        .expect("validated LLVM builtin"))
-                } else { FunctionKind::Defined },
+                } else if f
+                    .attributes
+                    .iter()
+                    .any(|attr| attr.name == "llvm_intrinsic")
+                {
+                    FunctionKind::LlvmIntrinsic(
+                        crate::llvm_intrinsics::Intrinsic::from_name(&f.name)
+                            .expect("validated LLVM builtin"),
+                    )
+                } else {
+                    FunctionKind::Defined
+                },
             ),
             ast::Item::Extern(f) => (
                 &f.name,
@@ -1821,49 +2098,51 @@ fn lower_impl(
         };
         let signature = &signatures[name];
         let lowered = (|| -> Result<Function, String> {
-        let unit_type = types.unit();
-        let mut resolver = Resolver::new(&signatures, &mut types, signature.result);
-        // An unsafe function grants unsafe operations within its own body,
-        // while callers still need an explicit unsafe context.
-        resolver.unsafe_depth = usize::from(signature.is_unsafe);
-        let mut params_ids = Vec::new();
-        for (p, ty) in params.iter().zip(&signature.params) {
-            params_ids.push(resolver.declare(&p.name, *ty, false)?);
-        }
-        let mut body = match body {
-            Some(body) => resolver
-                .block(body)
-                .map_err(|error| format!("{error}\n  = typed HIR: in function '{name}'"))?,
-            None => vec![],
-        };
-        if matches!(kind, FunctionKind::Defined) && !name.ends_with("__drop") {
-            let mut parameter_cleanups = Vec::new();
-            for parameter in &params_ids {
-                if let Some(cleanup) = resolver.automatic_cleanup(*parameter)? {
-                    parameter_cleanups.push(cleanup);
-                }
+            let unit_type = types.unit();
+            let mut resolver = Resolver::new(&signatures, &mut types, signature.result);
+            // An unsafe function grants unsafe operations within its own body,
+            // while callers still need an explicit unsafe context.
+            resolver.unsafe_depth = usize::from(signature.is_unsafe);
+            let mut params_ids = Vec::new();
+            for (p, ty) in params.iter().zip(&signature.params) {
+                params_ids.push(resolver.declare(&p.name, *ty, false)?);
             }
-            parameter_cleanups.append(&mut body);
-            body = parameter_cleanups;
-        }
-        // Unit-returning functions may fall off the end, just like an
-        // explicit `return;`. Non-unit functions still need to return on
-        // every reachable path.
-        if matches!(kind, FunctionKind::Defined)
-            && signature.result != unit_type
-            && !terminates(&body)
-        {
-            println!("WARN: function '{name}' does not return on every path");
-        }
-        Ok(Function {
-            name: name.clone(),
-            params: params_ids,
-            locals: resolver.locals,
-            result: signature.result,
-            body,
-            kind,
-            c_variadic: signature.c_variadic,
-        })
+            let mut body = match body {
+                Some(body) => resolver
+                    .block(body)
+                    .map_err(|error| format!("{error}\n  = typed HIR: in function '{name}'"))?,
+                None => vec![],
+            };
+            if matches!(kind, FunctionKind::Defined | FunctionKind::GlobalGet { .. })
+                && !name.ends_with("__drop")
+            {
+                let mut parameter_cleanups = Vec::new();
+                for parameter in &params_ids {
+                    if let Some(cleanup) = resolver.automatic_cleanup(*parameter)? {
+                        parameter_cleanups.push(cleanup);
+                    }
+                }
+                parameter_cleanups.append(&mut body);
+                body = parameter_cleanups;
+            }
+            // Unit-returning functions may fall off the end, just like an
+            // explicit `return;`. Non-unit functions still need to return on
+            // every reachable path.
+            if matches!(kind, FunctionKind::Defined | FunctionKind::GlobalGet { .. })
+                && signature.result != unit_type
+                && !terminates(&body)
+            {
+                println!("WARN: function '{name}' does not return on every path");
+            }
+            Ok(Function {
+                name: name.clone(),
+                params: params_ids,
+                locals: resolver.locals,
+                result: signature.result,
+                body,
+                kind,
+                c_variadic: signature.c_variadic,
+            })
         })();
         match lowered {
             Ok(mut function) => {
@@ -1871,7 +2150,11 @@ fn lower_impl(
                 // destruction. Like Rust, Nova runs the custom body first,
                 // then drops owned fields in reverse declaration order.
                 if let Some(owner_name) = name.strip_suffix("__drop") {
-                    if let Some(struct_id) = types.structs.iter().position(|info| info.name == owner_name) {
+                    if let Some(struct_id) = types
+                        .structs
+                        .iter()
+                        .position(|info| info.name == owner_name)
+                    {
                         if let Some(&self_local) = function.params.first() {
                             let owner_ty = function.locals[self_local].ty;
                             let info = &types.structs[struct_id];
@@ -1880,23 +2163,35 @@ fn lower_impl(
                                 let member = Expr {
                                     ty: field.ty,
                                     kind: ExprKind::Field(
-                                        Box::new(Expr { ty: owner_ty, kind: ExprKind::Local(self_local) }),
+                                        Box::new(Expr {
+                                            ty: owner_ty,
+                                            kind: ExprKind::Local(self_local),
+                                        }),
                                         field_index,
                                     ),
                                 };
-                                cleanup.extend(drop_field_actions(&types, field.ty, member, &signatures));
+                                cleanup.extend(drop_field_actions(
+                                    &types,
+                                    field.ty,
+                                    member,
+                                    &signatures,
+                                ));
                             }
                             if !cleanup.is_empty() {
                                 // Register field cleanup before entering the
                                 // user body. LIFO unwinding then destroys body
                                 // locals first and fields second, preserving
                                 // Rust's destructor ordering on every exit.
-                                let mut registrations = cleanup.into_iter().rev().map(|action| {
-                                    let Stmt::Expr(expr) = action else {
-                                        unreachable!("drop field action must be an expression")
-                                    };
-                                    Stmt::Defer { expr, owner: None }
-                                }).collect::<Vec<_>>();
+                                let mut registrations = cleanup
+                                    .into_iter()
+                                    .rev()
+                                    .map(|action| {
+                                        let Stmt::Expr(expr) = action else {
+                                            unreachable!("drop field action must be an expression")
+                                        };
+                                        Stmt::Defer { expr, owner: None }
+                                    })
+                                    .collect::<Vec<_>>();
                                 registrations.append(&mut function.body);
                                 function.body = registrations;
                             }
@@ -1907,8 +2202,12 @@ fn lower_impl(
             }
             Err(error) => {
                 if let Some(errors) = collected.as_deref_mut() {
-                    if errors.len() < 64 { errors.push(error); }
-                } else { return Err(error); }
+                    if errors.len() < 64 {
+                        errors.push(error);
+                    }
+                } else {
+                    return Err(error);
+                }
             }
         }
     }
@@ -1922,30 +2221,50 @@ fn lower_impl(
         let info = &types.structs[struct_id];
         let owner_ty = signature.params[0];
         let mut body = Vec::new();
-        let tagged_enum = info.fields.first().map(|field| field.name == "__nova_tag").unwrap_or(false);
+        let tagged_enum = info
+            .fields
+            .first()
+            .map(|field| field.name == "__nova_tag")
+            .unwrap_or(false);
         if tagged_enum {
             // Generic enums are represented by a tag plus flattened variant
             // fields. Inactive variants are zero-initialized and MUST NOT be
             // destroyed. Build one guarded cleanup per discriminant.
             let mut variant_tags: Vec<usize> = Vec::new();
             for field in info.fields.iter().skip(1) {
-                if let Some(tag) = field.name.strip_prefix("__nova_variant_")
+                if let Some(tag) = field
+                    .name
+                    .strip_prefix("__nova_variant_")
                     .and_then(|rest| rest.split_once('_'))
-                    .and_then(|(tag, _)| tag.parse::<usize>().ok()) {
-                    if !variant_tags.contains(&tag) { variant_tags.push(tag); }
+                    .and_then(|(tag, _)| tag.parse::<usize>().ok())
+                {
+                    if !variant_tags.contains(&tag) {
+                        variant_tags.push(tag);
+                    }
                 }
             }
             // Empty variants produce no payload fields and need no cleanup.
             for tag in variant_tags {
                 let mut actions = Vec::new();
                 for (index, field) in info.fields.iter().enumerate().rev() {
-                    let belongs = field.name.strip_prefix("__nova_variant_")
+                    let belongs = field
+                        .name
+                        .strip_prefix("__nova_variant_")
                         .and_then(|rest| rest.split_once('_'))
-                        .and_then(|(field_tag, _)| field_tag.parse::<usize>().ok()) == Some(tag);
-                    if !belongs { continue; }
+                        .and_then(|(field_tag, _)| field_tag.parse::<usize>().ok())
+                        == Some(tag);
+                    if !belongs {
+                        continue;
+                    }
                     let member = Expr {
                         ty: field.ty,
-                        kind: ExprKind::Field(Box::new(Expr { ty: owner_ty, kind: ExprKind::Local(0) }), index),
+                        kind: ExprKind::Field(
+                            Box::new(Expr {
+                                ty: owner_ty,
+                                kind: ExprKind::Local(0),
+                            }),
+                            index,
+                        ),
                     };
                     actions.extend(drop_field_actions(&types, field.ty, member, &signatures));
                 }
@@ -1953,13 +2272,28 @@ fn lower_impl(
                     let condition = Expr {
                         ty: types.boolean(),
                         kind: ExprKind::Binary(
-                            Box::new(Expr { ty: types.i32(), kind: ExprKind::Field(
-                                Box::new(Expr { ty: owner_ty, kind: ExprKind::Local(0) }), 0) }),
+                            Box::new(Expr {
+                                ty: types.i32(),
+                                kind: ExprKind::Field(
+                                    Box::new(Expr {
+                                        ty: owner_ty,
+                                        kind: ExprKind::Local(0),
+                                    }),
+                                    0,
+                                ),
+                            }),
                             ast::BinaryOp::Eq,
-                            Box::new(Expr { ty: types.i32(), kind: ExprKind::Int(tag as i128) }),
+                            Box::new(Expr {
+                                ty: types.i32(),
+                                kind: ExprKind::Int(tag as i128),
+                            }),
                         ),
                     };
-                    body.push(Stmt::If { condition, then_body: actions, else_body: None });
+                    body.push(Stmt::If {
+                        condition,
+                        then_body: actions,
+                        else_body: None,
+                    });
                 }
             }
         } else {

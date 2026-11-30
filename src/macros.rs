@@ -54,6 +54,11 @@ fn rename_expr(expr: &mut Expr, env: &HashMap<String, String>) {
             rename_expr(left, env);
             rename_expr(right, env);
         }
+        Expr::Slice { value, start, end } => {
+            rename_expr(value, env);
+            rename_expr(start, env);
+            rename_expr(end, env);
+        }
         // A call such as `cb(21)` is parsed as a named AST call, even if `cb`
         // is a local holding a function pointer.  Hygiene must rename the
         // callee together with its `let cb = ...` declaration.  Otherwise the
@@ -82,12 +87,16 @@ fn rename_expr(expr: &mut Expr, env: &HashMap<String, String>) {
                 rename_expr(arg, env);
             }
         }
-        Expr::If { condition, then_body, else_body } => {
-            rename_expr(condition,env);
-            rename_stmts(then_body,env);
-            rename_stmts(else_body,env);
+        Expr::If {
+            condition,
+            then_body,
+            else_body,
+        } => {
+            rename_expr(condition, env);
+            rename_stmts(then_body, env);
+            rename_stmts(else_body, env);
         }
-        Expr::Block(body) => rename_stmts(body,env),
+        Expr::Block(body) => rename_stmts(body, env),
         Expr::Field(receiver, _) => rename_expr(receiver, env),
         Expr::Lambda { params, body, .. } => {
             let mut env = env.clone();
@@ -725,6 +734,11 @@ impl Expander {
                 self.repeated_names(left, found);
                 self.repeated_names(right, found);
             }
+            Expr::Slice { value, start, end } => {
+                self.repeated_names(value, found);
+                self.repeated_names(start, found);
+                self.repeated_names(end, found);
+            }
             Expr::Call(_, args)
             | Expr::MacroCall(_, args)
             | Expr::Array(args)
@@ -745,14 +759,20 @@ impl Expander {
                     self.repeated_names(arg, found);
                 }
             }
-            Expr::If { condition, then_body, else_body } => {
-                self.repeated_names(condition,found);
+            Expr::If {
+                condition,
+                then_body,
+                else_body,
+            } => {
+                self.repeated_names(condition, found);
                 for item in then_body.iter().chain(else_body.iter()) {
                     self.repeated_names_stmt(item, found);
                 }
             }
             Expr::Block(body) => {
-                for item in body { self.repeated_names_stmt(item,found); }
+                for item in body {
+                    self.repeated_names_stmt(item, found);
+                }
             }
             Expr::Field(receiver, _) => self.repeated_names(receiver, found),
             Expr::StructInit(_, fields) | Expr::GenericStructInit(_, _, fields) => {
@@ -776,7 +796,8 @@ impl Expander {
             | Stmt::CompoundSet { value, .. }
             | Stmt::FieldSet { value, .. }
             | Stmt::Defer(value)
-            | Stmt::Expr(value) | Stmt::Tail(value) => self.repeated_names(value, found),
+            | Stmt::Expr(value)
+            | Stmt::Tail(value) => self.repeated_names(value, found),
             Stmt::Return(Some(value)) => self.repeated_names(value, found),
             Stmt::If {
                 condition,
@@ -1093,20 +1114,23 @@ impl Expander {
                     items: self.items(items, &qualified(namespace, name))?,
                 },
                 Item::Struct(decl) => {
-                    let mut decl=decl.clone();
+                    let mut decl = decl.clone();
                     for field in &mut decl.fields {
-                        if let Some(init)=field.default.take() {
-                            field.default=Some(self.expression(&init,namespace,
-                                &Bindings::new(),&mut Vec::new())?);
+                        if let Some(init) = field.default.take() {
+                            field.default = Some(self.expression(
+                                &init,
+                                namespace,
+                                &Bindings::new(),
+                                &mut Vec::new(),
+                            )?);
                         }
                     }
                     Item::Struct(decl)
                 }
                 Item::CompileTimeConst(decl) => {
                     let mut decl = decl.clone();
-                    decl.value = self.expression(
-                        &decl.value, namespace, &Bindings::new(), &mut Vec::new(),
-                    )?;
+                    decl.value =
+                        self.expression(&decl.value, namespace, &Bindings::new(), &mut Vec::new())?;
                     Item::CompileTimeConst(decl)
                 }
                 Item::Function(function) => {
@@ -1158,15 +1182,23 @@ mod tests {
     }
     #[test]
     fn source_helper_fallback_and_macro_in_comptime_const() {
-        let ast=compile(r#"
+        let ast = compile(
+            r#"
             namespace std { namespace helpers { macro bump(value) => value + 1; } }
             macro plus_one(value) => value + 1;
             comptime const FIXED: i32 = plus_one!(41);
             fn main()->i32 {return bump!(FIXED) - 43;}
-        "#).unwrap();
-        let Item::Function(main)=ast.items.last().unwrap() else {panic!()};
-        assert!(!format!("{:?}",main.body).contains("MacroCall"));
-        assert!(ast.items.iter().any(|item|matches!(item,Item::CompileTimeConst(_))));
+        "#,
+        )
+        .unwrap();
+        let Item::Function(main) = ast.items.last().unwrap() else {
+            panic!()
+        };
+        assert!(!format!("{:?}", main.body).contains("MacroCall"));
+        assert!(ast
+            .items
+            .iter()
+            .any(|item| matches!(item, Item::CompileTimeConst(_))));
     }
     #[test]
     fn concept_bound_macro_emits_typed_specialization_checks() {
@@ -1238,7 +1270,7 @@ mod tests {
     }
     #[test]
     fn legacy_expression_macro_still_expands() {
-        let expanded=compile("namespace ui { macro component(label, width) => label + width; fn build() -> i32 { auto total = component!(2, 3); return total; } }").unwrap();
+        let expanded=compile("namespace ui { macro component(label, width) => label + width; fn build() -> i32 { let total = component!(2, 3); return total; } }").unwrap();
         let Item::Namespace { items, .. } = &expanded.items[0] else {
             panic!("missing namespace")
         };

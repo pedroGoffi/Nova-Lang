@@ -1,0 +1,19 @@
+use std::collections::vec::Vec;
+use std::core::types::Size;
+
+// N is retained as a capacity hint; inline generic arrays are not yet a Nova
+// surface-language feature, so storage transparently falls back to Vec.
+pub class SmallVec<T> { values: Vec<T>, inline_capacity: Size }
+impl<T> SmallVec<T> {
+    static fn new(inline_capacity: Size) -> Self {
+        let mut values = Vec::new::<T>();
+        values.reserve(inline_capacity);
+        return new SmallVec<T> { values: values, inline_capacity: inline_capacity };
+    }
+    fn len(self: &SmallVec<T>) -> Size { return self.values.len(); }
+    fn is_empty(self: &SmallVec<T>) -> bool { return self.values.is_empty(); }
+    fn is_inline(self: &SmallVec<T>) -> bool { return self.values.len() <= self.inline_capacity; }
+    fn push(self: &mut SmallVec<T>, value: T) -> () { self.values.push(value); return; }
+    fn pop(self: &mut SmallVec<T>) -> T { return self.values.pop(); }
+    fn get(self: &SmallVec<T>, index: i64) -> &T { return self.values.get_ref(index); }
+}

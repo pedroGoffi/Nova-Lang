@@ -1,0 +1,16 @@
+use std::text::string::String;
+use super::source::Span;
+
+// `kind` is intentionally numeric: each consumer defines its own token enum
+// without coupling this foundation package to a particular grammar.
+pub struct Token {
+    pub kind: u32,
+    pub lexeme: String,
+    pub span: Span
+}
+
+impl Token {
+    pub static fn new(kind: u32, lexeme: String, span: Span) -> Token {
+        return new Token { kind: kind, lexeme: lexeme, span: span };
+    }
+}

@@ -834,19 +834,42 @@ impl<'a> Emitter<'a> {
             }
             Rvalue::Index(array, index) => {
                 let array_ty = self.operand_ty(array);
+                let reference_to_slice = match self.program.types.kind(array_ty) {
+                    TypeKind::Reference { element, .. } => {
+                        matches!(self.program.types.kind(element), TypeKind::Slice { .. })
+                    }
+                    _ => false,
+                };
+                let mut val = self.operand(array);
+                if reference_to_slice {
+                    let loaded = self.temp();
+                    self.lines
+                        .push(format!("  {loaded} = load {{ ptr, i64 }}, ptr {val}"));
+                    val = loaded;
+                }
                 let (element, length) = match self.program.types.kind(array_ty) {
                     TypeKind::Array { len, element } => (element, Some(len)),
-                    TypeKind::Pointer { element, .. } => (element, None),
+                    TypeKind::Pointer { element, .. } | TypeKind::Slice { element } => {
+                        (element, None)
+                    }
+                    TypeKind::Reference { element, .. } => match self.program.types.kind(element) {
+                        TypeKind::Slice { element } => (element, None),
+                        _ => unreachable!("HIR validated indexed reference"),
+                    },
                     _ => unreachable!("HIR validated indexed operand"),
                 };
-                let val = self.operand(array);
                 let index_val = self.operand(index);
+                let slice_value = reference_to_slice
+                    || matches!(self.program.types.kind(array_ty), TypeKind::Slice { .. });
                 if let Some(len) = length {
                     let valid = self.temp();
-                    self.lines.push(format!("  {valid} = icmp ult i32 {index_val}, {len}"));
+                    self.lines
+                        .push(format!("  {valid} = icmp ult i32 {index_val}, {len}"));
                     let unique = self.next;
                     self.next += 1;
-                    self.lines.push(format!("  br i1 {valid}, label %index.ok{unique}, label %index.trap{unique}"));
+                    self.lines.push(format!(
+                        "  br i1 {valid}, label %index.ok{unique}, label %index.trap{unique}"
+                    ));
                     self.lines.push(format!("index.trap{unique}:"));
                     self.lines.push("  call void @llvm.trap()".into());
                     self.lines.push("  unreachable".into());
@@ -856,16 +879,100 @@ impl<'a> Emitter<'a> {
                 let base = if length.is_some() {
                     let aggregate_ty = self.ty(array_ty);
                     let stack = self.temp();
-                    self.lines.push(format!("  {stack} = alloca {aggregate_ty}"));
-                    self.lines.push(format!("  store {aggregate_ty} {val}, ptr {stack}"));
+                    self.lines
+                        .push(format!("  {stack} = alloca {aggregate_ty}"));
+                    self.lines
+                        .push(format!("  store {aggregate_ty} {val}, ptr {stack}"));
                     let ptr = self.temp();
                     self.lines.push(format!("  {ptr} = getelementptr inbounds {aggregate_ty}, ptr {stack}, i32 0, i32 0"));
                     ptr
-                } else { val };
+                } else if slice_value {
+                    let ptr = self.temp();
+                    self.lines
+                        .push(format!("  {ptr} = extractvalue {{ ptr, i64 }} {val}, 0"));
+                    let len = self.temp();
+                    self.lines
+                        .push(format!("  {len} = extractvalue {{ ptr, i64 }} {val}, 1"));
+                    let index64 = self.temp();
+                    self.lines
+                        .push(format!("  {index64} = sext i32 {index_val} to i64"));
+                    let valid = self.temp();
+                    self.lines
+                        .push(format!("  {valid} = icmp ult i64 {index64}, {len}"));
+                    let unique = self.next;
+                    self.next += 1;
+                    self.lines.push(format!("  br i1 {valid}, label %slice.index.ok{unique}, label %slice.index.trap{unique}"));
+                    self.lines.push(format!("slice.index.trap{unique}:"));
+                    self.lines.push("  call void @llvm.trap()".into());
+                    self.lines.push("  unreachable".into());
+                    self.lines.push(format!("slice.index.ok{unique}:"));
+                    self.needs_trap = true;
+                    ptr
+                } else {
+                    val
+                };
                 let gep = self.temp();
-                self.lines.push(format!("  {gep} = getelementptr inbounds {}, ptr {base}, i32 {index_val}", self.ty(element)));
+                self.lines.push(format!(
+                    "  {gep} = getelementptr inbounds {}, ptr {base}, i32 {index_val}",
+                    self.ty(element)
+                ));
                 let dst = self.temp();
-                self.lines.push(format!("  {dst} = load {}, ptr {gep}", self.ty(element)));
+                self.lines
+                    .push(format!("  {dst} = load {}, ptr {gep}", self.ty(element)));
+                Some(dst)
+            }
+            Rvalue::Slice(value, start, end) => {
+                let source_ty = self.operand_ty(value);
+                let source = self.operand(value);
+                let start_val = self.operand(start);
+                let end_val = self.operand(end);
+                let start64 = self.temp();
+                self.lines
+                    .push(format!("  {start64} = sext i32 {start_val} to i64"));
+                let end64 = self.temp();
+                self.lines
+                    .push(format!("  {end64} = sext i32 {end_val} to i64"));
+                let base = match self.program.types.kind(source_ty) {
+                    TypeKind::Array { element, .. } => {
+                        let aggregate_ty = self.ty(source_ty);
+                        let stack = self.temp();
+                        self.lines
+                            .push(format!("  {stack} = alloca {aggregate_ty}"));
+                        self.lines
+                            .push(format!("  store {aggregate_ty} {source}, ptr {stack}"));
+                        let ptr = self.temp();
+                        self.lines.push(format!("  {ptr} = getelementptr inbounds {aggregate_ty}, ptr {stack}, i32 0, i32 0"));
+                        let gep = self.temp();
+                        self.lines.push(format!(
+                            "  {gep} = getelementptr inbounds {}, ptr {ptr}, i64 {start64}",
+                            self.ty(element)
+                        ));
+                        gep
+                    }
+                    TypeKind::Slice { element } => {
+                        let ptr = self.temp();
+                        self.lines
+                            .push(format!("  {ptr} = extractvalue {{ ptr, i64 }} {source}, 0"));
+                        let gep = self.temp();
+                        self.lines.push(format!(
+                            "  {gep} = getelementptr inbounds {}, ptr {ptr}, i64 {start64}",
+                            self.ty(element)
+                        ));
+                        gep
+                    }
+                    _ => unreachable!("HIR validated slice source"),
+                };
+                let length = self.temp();
+                self.lines
+                    .push(format!("  {length} = sub i64 {end64}, {start64}"));
+                let first = self.temp();
+                self.lines.push(format!(
+                    "  {first} = insertvalue {{ ptr, i64 }} zeroinitializer, ptr {base}, 0"
+                ));
+                let dst = self.temp();
+                self.lines.push(format!(
+                    "  {dst} = insertvalue {{ ptr, i64 }} {first}, i64 {length}, 1"
+                ));
                 Some(dst)
             }
             Rvalue::AddressOf(place) => {
@@ -899,11 +1006,13 @@ impl<'a> Emitter<'a> {
                             current_ty = self.program.types.structs[sid].fields[*field].ty;
                         }
                         PlaceProjection::Index(index) => {
-                            let (element, is_array) = match self.program.types.kind(current_ty) {
-                                TypeKind::Array { element, .. } => (element, true),
-                                TypeKind::Pointer { element, .. } => (element, false),
-                                _ => unreachable!("verified array/pointer place"),
-                            };
+                            let (element, is_array, is_slice) =
+                                match self.program.types.kind(current_ty) {
+                                    TypeKind::Array { element, .. } => (element, true, false),
+                                    TypeKind::Pointer { element, .. } => (element, false, false),
+                                    TypeKind::Slice { element } => (element, false, true),
+                                    _ => unreachable!("verified array/pointer place"),
+                                };
                             let index_val = self.operand(index);
                             if is_array {
                                 let valid = self.temp();
@@ -911,7 +1020,8 @@ impl<'a> Emitter<'a> {
                                     TypeKind::Array { len, .. } => len,
                                     _ => unreachable!(),
                                 };
-                                self.lines.push(format!("  {valid} = icmp ult i32 {index_val}, {len}"));
+                                self.lines
+                                    .push(format!("  {valid} = icmp ult i32 {index_val}, {len}"));
                                 let unique = self.next;
                                 self.next += 1;
                                 self.lines.push(format!("  br i1 {valid}, label %borrow.index.ok{unique}, label %borrow.index.trap{unique}"));
@@ -919,9 +1029,19 @@ impl<'a> Emitter<'a> {
                                 self.lines.push("  call void @llvm.trap()".into());
                                 self.lines.push("  unreachable".into());
                                 self.lines.push(format!("borrow.index.ok{unique}:"));
+                            } else if is_slice {
+                                let loaded = self.temp();
+                                self.lines
+                                    .push(format!("  {loaded} = load {{ ptr, i64 }}, ptr {addr}"));
+                                let ptr = self.temp();
+                                self.lines.push(format!(
+                                    "  {ptr} = extractvalue {{ ptr, i64 }} {loaded}, 0"
+                                ));
+                                addr = ptr;
                             } else {
                                 let loaded = self.temp();
-                                self.lines.push(format!("  {loaded} = load ptr, ptr {addr}"));
+                                self.lines
+                                    .push(format!("  {loaded} = load ptr, ptr {addr}"));
                                 addr = loaded;
                             }
                             let new_addr = self.temp();
@@ -930,7 +1050,9 @@ impl<'a> Emitter<'a> {
                             } else {
                                 self.lines.push(format!("  {new_addr} = getelementptr inbounds {}, ptr {addr}, i32 {index_val}", self.ty(element)));
                             }
-                            if is_array { self.needs_trap = true; }
+                            if is_array {
+                                self.needs_trap = true;
+                            }
                             addr = new_addr;
                             current_ty = element;
                         }
@@ -1493,6 +1615,16 @@ fn reachable_functions(program: &mir::Program) -> std::collections::HashSet<usiz
     let mut work = vec![root];
     while let Some(id) = work.pop() {
         let function = &program.functions[id];
+        if matches!(function.kind, FunctionKind::GlobalSet) {
+            if let Some(key) = function.name.strip_prefix("__nova_global_set__") {
+                let getter = format!("__nova_global_get__{key}");
+                if let Some(target) = by_name.get(getter.as_str()).copied() {
+                    if live.insert(target) {
+                        work.push(target);
+                    }
+                }
+            }
+        }
         for block in &function.blocks {
             for instruction in &block.instructions {
                 let rvalue = match instruction {
@@ -1540,6 +1672,7 @@ fn reachable_functions(program: &mir::Program) -> std::collections::HashSet<usiz
                     | mir::Rvalue::Field(_, _)
                     | mir::Rvalue::Array(_)
                     | mir::Rvalue::Index(_, _)
+                    | mir::Rvalue::Slice(_, _, _)
                     | mir::Rvalue::AddressOf(_)
                     | mir::Rvalue::Deref(_)
                     | mir::Rvalue::DynObjectRef(_, _)
@@ -1593,6 +1726,54 @@ fn reachable_functions(program: &mir::Program) -> std::collections::HashSet<usiz
     live
 }
 
+fn global_key(name: &str) -> Option<&str> {
+    name.strip_prefix("__nova_global_get__")
+        .or_else(|| name.strip_prefix("__nova_global_set__"))
+}
+
+fn global_getter(program: &mir::Program, function: &mir::Function, mutable: bool) -> String {
+    let key = function
+        .name
+        .strip_prefix("__nova_global_get__")
+        .expect("global getter name");
+    let ty = program.types.llvm(function.result);
+    let storage = format!("@__nova_global_storage__{key}");
+    let state = format!("@__nova_global_state__{key}");
+    let init = format!("@__nova_global_init__{key}");
+    let mut out = format!(
+        "define {ty} @{}() {{\nentry:\n  br label %global.check\nglobal.check:\n  %global.state = load atomic i8, ptr {state} acquire, align 1\n  %global.ready = icmp eq i8 %global.state, 2\n  br i1 %global.ready, label %global.read, label %global.claim\nglobal.claim:\n  %global.cas = cmpxchg ptr {state}, i8 0, i8 1 acq_rel acquire\n  %global.won = extractvalue {{ i8, i1 }} %global.cas, 1\n  br i1 %global.won, label %global.initialize, label %global.wait\nglobal.initialize:\n  %global.initial = call {ty} {init}()\n  store {ty} %global.initial, ptr {storage}\n  store atomic i8 2, ptr {state} release, align 1\n  br label %global.read\nglobal.wait:\n  %global.wait.state = load atomic i8, ptr {state} acquire, align 1\n  %global.wait.ready = icmp eq i8 %global.wait.state, 2\n  br i1 %global.wait.ready, label %global.read, label %global.wait\nglobal.read:\n",
+        function.name
+    );
+    if mutable {
+        let lock = format!("@__nova_global_lock__{key}");
+        out.push_str(&format!(
+            "  br label %global.lock\nglobal.lock:\n  %global.lock.old = atomicrmw xchg ptr {lock}, i1 true acquire\n  br i1 %global.lock.old, label %global.lock, label %global.locked\nglobal.locked:\n  %global.value = load {ty}, ptr {storage}\n  store atomic i1 false, ptr {lock} release, align 1\n  ret {ty} %global.value\n}}\n\n"
+        ));
+    } else {
+        out.push_str(&format!(
+            "  %global.value = load {ty}, ptr {storage}\n  ret {ty} %global.value\n}}\n\n"
+        ));
+    }
+    out
+}
+
+fn global_setter(program: &mir::Program, function: &mir::Function) -> String {
+    let key = function
+        .name
+        .strip_prefix("__nova_global_set__")
+        .expect("global setter name");
+    let value_local = function.params[0];
+    let ty_id = function.locals[value_local];
+    let ty = program.types.llvm(ty_id);
+    let getter = format!("@__nova_global_get__{key}");
+    let storage = format!("@__nova_global_storage__{key}");
+    let lock = format!("@__nova_global_lock__{key}");
+    format!(
+        "define void @{}({ty} %value) {{\nentry:\n  %global.initialized = call {ty} {getter}()\n  br label %global.lock\nglobal.lock:\n  %global.lock.old = atomicrmw xchg ptr {lock}, i1 true acquire\n  br i1 %global.lock.old, label %global.lock, label %global.locked\nglobal.locked:\n  store {ty} %value, ptr {storage}\n  store atomic i1 false, ptr {lock} release, align 1\n  ret void\n}}\n\n",
+        function.name
+    )
+}
+
 /// Generate all functions. This remains the backend's compatibility API for
 /// compiler tests and tools that intentionally inspect unreachable symbols.
 pub fn generate(program: &mir::Program) -> String {
@@ -1612,6 +1793,7 @@ fn generate_impl(
     let emit = |id: usize| live.map_or(true, |set| set.contains(&id));
     let mut pool = Strings::default();
     let mut functions = String::new();
+    let mut global_storage = String::new();
     let mut need_trap = false;
     // Dependencies may import the same built-in STD under distinct Nova names
     // (e.g. std__string and nexo__std__string). After ABI mapping, both
@@ -1628,6 +1810,26 @@ fn generate_impl(
                     | FunctionKind::JsonToString(_)
             )
     });
+    for (id, function) in program.functions.iter().enumerate() {
+        if !emit(id) {
+            continue;
+        }
+        let FunctionKind::GlobalGet { mutable } = function.kind else {
+            continue;
+        };
+        let Some(key) = global_key(&function.name) else {
+            continue;
+        };
+        let ty = program.types.llvm(function.result);
+        global_storage.push_str(&format!(
+            "@__nova_global_storage__{key} = private global {ty} zeroinitializer\n@__nova_global_state__{key} = private global i8 0, align 1\n"
+        ));
+        if mutable {
+            global_storage.push_str(&format!(
+                "@__nova_global_lock__{key} = private global i1 false, align 1\n"
+            ));
+        }
+    }
     for (id, f) in program.functions.iter().enumerate() {
         if !emit(id) {
             continue;
@@ -1697,6 +1899,27 @@ fn generate_impl(
                 functions.push_str(&body);
                 need_trap |= trap;
             }
+            FunctionKind::GlobalGet { mutable } => {
+                let key = f
+                    .name
+                    .strip_prefix("__nova_global_get__")
+                    .expect("global getter name");
+                let mut initializer = f.clone();
+                initializer.name = format!("__nova_global_init__{key}");
+                let emitter = Emitter {
+                    program,
+                    func: &initializer,
+                    pool: &mut pool,
+                    next: 0,
+                    lines: Vec::new(),
+                    needs_trap: false,
+                };
+                let (body, trap) = emitter.emit();
+                functions.push_str(&body);
+                functions.push_str(&global_getter(program, f, mutable));
+                need_trap |= trap;
+            }
+            FunctionKind::GlobalSet => functions.push_str(&global_setter(program, f)),
             FunctionKind::JsonWriter(id) => functions.push_str(&serializer(program, id, &mut pool)),
             FunctionKind::JsonReader(id) => {
                 functions.push_str(&deserializer(program, id, &mut pool))
@@ -1776,6 +1999,7 @@ fn generate_impl(
         String::from("; Nova compiler: checked MIR -> LLVM IR\nsource_filename = \"nova\"\n\n");
     out.push_str(&program.types.llvm_declarations());
     out.push_str(&dyn_vtables(program));
+    out.push_str(&global_storage);
     out.push_str(&pool.definitions());
     out.push_str(&llvm_builtin_decls);
     let has_c_symbol = |symbol: &str| {

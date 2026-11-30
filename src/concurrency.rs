@@ -46,7 +46,8 @@ fn check_thread_callbacks(program: &ast::Program) -> Result<(), String> {
     ) -> Result<(), String> {
         match expr {
             Expr::Call(name, args) | Expr::GenericCall(name, _, args) => {
-                if name == "std::old::thread::spawn" || name.ends_with("::std::old::thread::spawn") {
+                if name == "std::old::thread::spawn" || name.ends_with("::std::old::thread::spawn")
+                {
                     if args.len() != 1 {
                         return Err("error[NOVA-C010]: std::old::thread::spawn expects one named [[pure]] callback".into());
                     }
@@ -75,12 +76,16 @@ fn check_thread_callbacks(program: &ast::Program) -> Result<(), String> {
                     verify_expr(value, ns, funcs)?;
                 }
             }
-            Expr::If { condition, then_body, else_body } => {
-                verify_expr(condition,ns,funcs)?;
-                verify_stmts(then_body,ns,funcs)?;
-                verify_stmts(else_body,ns,funcs)?;
+            Expr::If {
+                condition,
+                then_body,
+                else_body,
+            } => {
+                verify_expr(condition, ns, funcs)?;
+                verify_stmts(then_body, ns, funcs)?;
+                verify_stmts(else_body, ns, funcs)?;
             }
-            Expr::Block(body) => verify_stmts(body,ns,funcs)?,
+            Expr::Block(body) => verify_stmts(body, ns, funcs)?,
             Expr::MethodCall(receiver, _, args, _) => {
                 verify_expr(receiver, ns, funcs)?;
                 for value in args {
@@ -104,6 +109,11 @@ fn check_thread_callbacks(program: &ast::Program) -> Result<(), String> {
             Expr::Binary(left, _, right) | Expr::Index(left, right) => {
                 verify_expr(left, ns, funcs)?;
                 verify_expr(right, ns, funcs)?;
+            }
+            Expr::Slice { value, start, end } => {
+                verify_expr(value, ns, funcs)?;
+                verify_expr(start, ns, funcs)?;
+                verify_expr(end, ns, funcs)?;
             }
             Expr::Array(values) | Expr::MacroCall(_, values) => {
                 for value in values {
@@ -138,7 +148,8 @@ fn check_thread_callbacks(program: &ast::Program) -> Result<(), String> {
                 | Stmt::FieldSet { value, .. }
                 | Stmt::CompoundSet { value, .. }
                 | Stmt::Return(Some(value))
-                | Stmt::Expr(value) | Stmt::Tail(value)
+                | Stmt::Expr(value)
+                | Stmt::Tail(value)
                 | Stmt::Defer(value) => verify_expr(value, ns, funcs)?,
                 Stmt::If {
                     condition,
@@ -336,6 +347,11 @@ fn check_expr(expr: &Expr, held: &[String], function: &str) -> Result<(), String
             check_expr(left,held,function)?;
             check_expr(right,held,function)?;
         },
+        Expr::Slice{value,start,end} => {
+            check_expr(value,held,function)?;
+            check_expr(start,held,function)?;
+            check_expr(end,held,function)?;
+        },
         Expr::Unary(_,child) | Expr::Field(child,_) | Expr::AddressOf{value:child,..} |
         Expr::Deref(child) | Expr::Cast(child,_) | Expr::Yield(child) | Expr::Await(child) | Expr::Spread(child) => check_expr(child,held,function)?,
         Expr::StructInit(_,fields) | Expr::GenericStructInit(_,_,fields) => {
@@ -369,12 +385,20 @@ fn forbid_move(expr: &Expr, held: &[String], function: &str) -> Result<(), Strin
 /// explicitly while a sync region is active.
 fn guard_expr(expr: &Expr, guard: &str, function: &str) -> Result<(), String> {
     match expr {
-        Expr::If { condition, then_body, else_body } => {
-            guard_expr(condition,guard,function)?;
-            for stmt in then_body.iter().chain(else_body) { guard_statement(stmt,guard,function)?; }
+        Expr::If {
+            condition,
+            then_body,
+            else_body,
+        } => {
+            guard_expr(condition, guard, function)?;
+            for stmt in then_body.iter().chain(else_body) {
+                guard_statement(stmt, guard, function)?;
+            }
         }
         Expr::Block(body) => {
-            for stmt in body { guard_statement(stmt,guard,function)?; }
+            for stmt in body {
+                guard_statement(stmt, guard, function)?;
+            }
         }
         Expr::MethodCall(receiver, method, args, _)
             if matches!(receiver.as_ref(),Expr::Var(name) if name==guard)
@@ -401,6 +425,11 @@ fn guard_expr(expr: &Expr, guard: &str, function: &str) -> Result<(), String> {
         Expr::Binary(left, _, right) | Expr::Index(left, right) => {
             guard_expr(left, guard, function)?;
             guard_expr(right, guard, function)?;
+        }
+        Expr::Slice { value, start, end } => {
+            guard_expr(value, guard, function)?;
+            guard_expr(start, guard, function)?;
+            guard_expr(end, guard, function)?;
         }
         Expr::Call(_, args)
         | Expr::GenericCall(_, _, args)
@@ -537,7 +566,9 @@ fn guard_statement(statement: &Stmt, guard: &str, function: &str) -> Result<(), 
                 }
             }
         }
-        Stmt::Expr(expr) | Stmt::Tail(expr) | Stmt::Defer(expr) => guard_expr(expr, guard, function)?,
+        Stmt::Expr(expr) | Stmt::Tail(expr) | Stmt::Defer(expr) => {
+            guard_expr(expr, guard, function)?
+        }
         Stmt::Return(Some(expr)) => guard_expr(expr, guard, function)?,
         _ => {}
     }
@@ -842,8 +873,8 @@ mod tests {
                     .expect("concurrency syntax and std module resolve");
                 let typed = crate::hir::lower(&lowered)
                     .expect("typed HIR accepts lexical RAII mutex guards");
-                let mir = crate::mir::lower(&typed)
-                    .expect("MIR accepts concurrency and thread callback");
+                let mir =
+                    crate::mir::lower(&typed).expect("MIR accepts concurrency and thread callback");
                 let llvm = crate::codegen::generate(&mir);
                 assert!(llvm.contains("@std__old__sync__lock_cell("), "{llvm}");
                 assert!(llvm.contains("@std__abi__llvm__thread_start("), "{llvm}");

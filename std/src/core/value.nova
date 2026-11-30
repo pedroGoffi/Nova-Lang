@@ -22,6 +22,22 @@ impl Eq for bool {
     }
 }
 
+impl Hash for i8 { fn hash(self: &i8) -> Size { return *self as Size; } }
+impl Hash for i16 { fn hash(self: &i16) -> Size { return *self as Size; } }
+impl Hash for i32 { fn hash(self: &i32) -> Size { return *self as Size; } }
+impl Hash for i64 { fn hash(self: &i64) -> Size { return *self as Size; } }
+impl Hash for u8 { fn hash(self: &u8) -> Size { return *self as Size; } }
+impl Hash for u16 { fn hash(self: &u16) -> Size { return *self as Size; } }
+impl Hash for u32 { fn hash(self: &u32) -> Size { return *self as Size; } }
+impl Hash for u64 { fn hash(self: &u64) -> Size { return *self as Size; } }
+
+impl Hash for bool {
+    fn hash(self: &bool) -> Size {
+        if *self { return 1; }
+        return 0;
+    }
+}
+
 pub concept Cloneable<T> = implements<T,Clone>;
 pub concept Equatable<T> = implements<T,Eq>;
 pub concept Orderable<T> = implements<T,Ord>;

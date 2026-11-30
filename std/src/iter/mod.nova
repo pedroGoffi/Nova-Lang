@@ -1,3 +1,4 @@
-pub mod iterator;
+//pub mod iterator;
 pub mod range;
 pub mod traits;
+pub mod adapters;

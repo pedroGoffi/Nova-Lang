@@ -1,0 +1,62 @@
+// Process arguments exposed by the fixed compiler prelude.
+// The two fields are intentionally C-compatible: the compiler creates Args
+// from the platform argc/argv pair at the generated entrypoint boundary.
+use std::core;
+use std::core::types::Size;
+
+#[builtin(args)]
+#[repr(C)]
+pub class Args {
+    pub argc: i32,
+    pub argv: *const *const u8
+}
+
+pub class ArgsIter {
+    argc: i32,
+    argv: *const *const u8,
+    index: i32
+}
+
+impl Args {
+    pub fn count(self: &Args) -> i32 { return self.argc; }
+    pub fn argc(self: &Args) -> i32 { return self.argc; }
+    pub fn argv(self: &Args) -> *const *const u8 { return self.argv; }
+    pub fn at(self: &Args, index: i32) -> str {
+        if index < 0 || index >= self.argc { return ""; }
+        return unsafe { core::borrow(self.argv[index] as Size) };
+    }
+    pub fn program(self: &Args) -> str { return self.at(0); }
+    pub fn contains(self: &Args, value: str) -> bool {
+        let mut index: i32 = 0;
+        while index < self.argc {
+            unsafe {
+                if std::text::cstr::equals(
+                    core::address(self.at(index)) as (*const u8),
+                    core::address(value) as (*const u8)
+                ) { return true; }
+            }
+            index += 1;
+        }
+        return false;
+    }
+    pub fn iter(self: &Args) -> ArgsIter {
+        return new ArgsIter { argc: self.argc, argv: self.argv, index: 0 };
+    }
+}
+
+// impl ArgsIter {
+//     pub fn has_next(self: &ArgsIter) -> bool { return self.index < self.argc; }
+//     pub fn next(self: &mut ArgsIter) -> str {
+//         let value: str = unsafe { core::borrow(self.argv[self.index] as Size) };
+//         self.index += 1;
+//         return value;
+//     }
+// }
+//
+// impl Iterator for ArgsIter {
+//     type Item = str;
+//     fn has_next(self: &ArgsIter) -> bool { return self.has_next(); }
+//     fn next(self: &mut ArgsIter) -> str { return self.next(); }
+//     fn begin(self: &mut Self) -> str { "" }
+//
+// }

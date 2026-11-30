@@ -10,3 +10,6 @@ pub mod buffer;
 pub mod raw;
 pub mod slice;
 pub mod shared;
+pub mod boxed;
+pub mod cell;
+pub mod arena;

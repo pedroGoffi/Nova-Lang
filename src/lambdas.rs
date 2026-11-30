@@ -46,14 +46,19 @@ fn inferred_lambda_expression(expr: &Expr, variables: &Locals) -> Option<TypeRef
         Expr::Var(name) => variables.get(name).cloned(),
         Expr::Unary(_, operand) => inferred_lambda_expression(operand, variables),
         Expr::Binary(left, op, right) => {
-            let left_ty = inferred_lambda_expression(left, variables)
-                .or_else(|| infer_type(left))?;
-            let right_ty = inferred_lambda_expression(right, variables)
-                .or_else(|| infer_type(right))?;
-            if matches!(op, ast::BinaryOp::Eq | ast::BinaryOp::Ne
-                | ast::BinaryOp::Lt | ast::BinaryOp::Le
-                | ast::BinaryOp::Gt | ast::BinaryOp::Ge)
-            {
+            let left_ty =
+                inferred_lambda_expression(left, variables).or_else(|| infer_type(left))?;
+            let right_ty =
+                inferred_lambda_expression(right, variables).or_else(|| infer_type(right))?;
+            if matches!(
+                op,
+                ast::BinaryOp::Eq
+                    | ast::BinaryOp::Ne
+                    | ast::BinaryOp::Lt
+                    | ast::BinaryOp::Le
+                    | ast::BinaryOp::Gt
+                    | ast::BinaryOp::Ge
+            ) {
                 Some(TypeRef::Named("bool".into()))
             } else if left_ty == right_ty {
                 Some(left_ty)
@@ -66,17 +71,17 @@ fn inferred_lambda_expression(expr: &Expr, variables: &Locals) -> Option<TypeRef
                 None
             }
         }
-        Expr::Cast(_,ty) => Some(ty.clone()),
+        Expr::Cast(_, ty) => Some(ty.clone()),
         other => infer_type(other),
     }
 }
 
-fn inferred_lambda_result(body:&[Stmt],variables:&Locals) -> Option<TypeRef> {
-    let value=match body.last()? {
+fn inferred_lambda_result(body: &[Stmt], variables: &Locals) -> Option<TypeRef> {
+    let value = match body.last()? {
         Stmt::Return(Some(value)) | Stmt::Tail(value) => value,
-        _=>return None,
+        _ => return None,
     };
-    inferred_lambda_expression(value,variables)
+    inferred_lambda_expression(value, variables)
 }
 
 fn capture_expression(
@@ -86,12 +91,16 @@ fn capture_expression(
     captures: &mut BTreeMap<String, TypeRef>,
 ) {
     match expression {
-        Expr::If { condition, then_body, else_body } => {
-            capture_expression(condition,outer,bound,captures);
-            capture_statements(then_body,outer,&mut bound.clone(),captures);
-            capture_statements(else_body,outer,&mut bound.clone(),captures);
+        Expr::If {
+            condition,
+            then_body,
+            else_body,
+        } => {
+            capture_expression(condition, outer, bound, captures);
+            capture_statements(then_body, outer, &mut bound.clone(), captures);
+            capture_statements(else_body, outer, &mut bound.clone(), captures);
         }
-        Expr::Block(body) => capture_statements(body,outer,&mut bound.clone(),captures),
+        Expr::Block(body) => capture_statements(body, outer, &mut bound.clone(), captures),
         Expr::Var(name) if !bound.contains(name) => {
             if let Some(ty) = outer.get(name) {
                 captures.insert(name.clone(), ty.clone());
@@ -117,6 +126,11 @@ fn capture_expression(
         Expr::Binary(left, _, right) | Expr::Index(left, right) => {
             capture_expression(left, outer, bound, captures);
             capture_expression(right, outer, bound, captures);
+        }
+        Expr::Slice { value, start, end } => {
+            capture_expression(value, outer, bound, captures);
+            capture_expression(start, outer, bound, captures);
+            capture_expression(end, outer, bound, captures);
         }
         Expr::CallIndirect(callee, args) => {
             capture_expression(callee, outer, bound, captures);
@@ -192,9 +206,10 @@ fn capture_statements(
                 }
                 capture_expression(value, outer, bound, captures);
             }
-            Stmt::Defer(value) | Stmt::Expr(value) | Stmt::Tail(value) | Stmt::Return(Some(value)) => {
-                capture_expression(value, outer, bound, captures)
-            }
+            Stmt::Defer(value)
+            | Stmt::Expr(value)
+            | Stmt::Tail(value)
+            | Stmt::Return(Some(value)) => capture_expression(value, outer, bound, captures),
             Stmt::If {
                 condition,
                 then_body,
@@ -252,12 +267,18 @@ fn rewrite_expression(
     bound: &HashSet<String>,
 ) {
     match expression {
-        Expr::If { condition, then_body, else_body } => {
-            rewrite_expression(condition,captures,bound);
-            rewrite_statements(then_body,captures,&mut bound.clone()).ok();
-            rewrite_statements(else_body,captures,&mut bound.clone()).ok();
+        Expr::If {
+            condition,
+            then_body,
+            else_body,
+        } => {
+            rewrite_expression(condition, captures, bound);
+            rewrite_statements(then_body, captures, &mut bound.clone()).ok();
+            rewrite_statements(else_body, captures, &mut bound.clone()).ok();
         }
-        Expr::Block(body) => { rewrite_statements(body,captures,&mut bound.clone()).ok(); }
+        Expr::Block(body) => {
+            rewrite_statements(body, captures, &mut bound.clone()).ok();
+        }
         Expr::Var(name) if captures.contains_key(name) && !bound.contains(name) => {
             *expression = Expr::Field(Box::new(Expr::Var("self".into())), name.clone());
         }
@@ -279,6 +300,11 @@ fn rewrite_expression(
         Expr::Binary(left, _, right) | Expr::Index(left, right) => {
             rewrite_expression(left, captures, bound);
             rewrite_expression(right, captures, bound);
+        }
+        Expr::Slice { value, start, end } => {
+            rewrite_expression(value, captures, bound);
+            rewrite_expression(start, captures, bound);
+            rewrite_expression(end, captures, bound);
         }
         Expr::CallIndirect(callee, values) => {
             rewrite_expression(callee, captures, bound);
@@ -349,9 +375,10 @@ fn rewrite_statements(
                 }
                 rewrite_expression(value, captures, bound);
             }
-            Stmt::Defer(value) | Stmt::Expr(value) | Stmt::Tail(value) | Stmt::Return(Some(value)) => {
-                rewrite_expression(value, captures, bound)
-            }
+            Stmt::Defer(value)
+            | Stmt::Expr(value)
+            | Stmt::Tail(value)
+            | Stmt::Return(Some(value)) => rewrite_expression(value, captures, bound),
             Stmt::If {
                 condition,
                 then_body,
@@ -411,16 +438,20 @@ impl Lifter {
         locals: &Locals,
     ) -> Result<(), String> {
         match expression {
-            Expr::If { condition, then_body, else_body } => {
-                self.expr(condition,generated,locals)?;
-                let mut scope=locals.clone();
-                self.statements(then_body,generated,&mut scope)?;
-                let mut scope=locals.clone();
-                self.statements(else_body,generated,&mut scope)?;
+            Expr::If {
+                condition,
+                then_body,
+                else_body,
+            } => {
+                self.expr(condition, generated, locals)?;
+                let mut scope = locals.clone();
+                self.statements(then_body, generated, &mut scope)?;
+                let mut scope = locals.clone();
+                self.statements(else_body, generated, &mut scope)?;
             }
             Expr::Block(body) => {
-                let mut scope=locals.clone();
-                self.statements(body,generated,&mut scope)?;
+                let mut scope = locals.clone();
+                self.statements(body, generated, &mut scope)?;
             }
             Expr::Lambda {
                 params,
@@ -474,8 +505,8 @@ impl Lifter {
                         .map(|(name, ty)| ast::Field {
                             name: name.clone(),
                             ty: ty.clone(),
-                            default:None,
-                            attributes:vec![],
+                            default: None,
+                            attributes: vec![],
                         })
                         .collect();
                     generated.push(Item::Struct(ast::Struct {
@@ -559,6 +590,11 @@ impl Lifter {
                 self.expr(left, generated, locals)?;
                 self.expr(right, generated, locals)?;
             }
+            Expr::Slice { value, start, end } => {
+                self.expr(value, generated, locals)?;
+                self.expr(start, generated, locals)?;
+                self.expr(end, generated, locals)?;
+            }
             Expr::Unary(_, value)
             | Expr::Deref(value)
             | Expr::Spread(value)
@@ -600,7 +636,8 @@ impl Lifter {
                 | Stmt::CompoundSet { value, .. }
                 | Stmt::FieldSet { value, .. }
                 | Stmt::DerefSet { value, .. }
-                | Stmt::Expr(value) | Stmt::Tail(value)
+                | Stmt::Expr(value)
+                | Stmt::Tail(value)
                 | Stmt::Return(Some(value)) => self.expr(value, generated, locals)?,
                 Stmt::If {
                     condition,
@@ -723,10 +760,18 @@ mod tests {
         let add_right = Expr::Binary(x(), ast::BinaryOp::Add, one());
         let add_left = Expr::Binary(one(), ast::BinaryOp::Add, x());
         let comparison = Expr::Binary(x(), ast::BinaryOp::Gt, one());
-        assert_eq!(inferred_lambda_expression(&add_right, &variables), Some(result.clone()));
-        assert_eq!(inferred_lambda_expression(&add_left, &variables), Some(result));
-        assert_eq!(inferred_lambda_expression(&comparison, &variables),
-            Some(TypeRef::Named("bool".into())));
+        assert_eq!(
+            inferred_lambda_expression(&add_right, &variables),
+            Some(result.clone())
+        );
+        assert_eq!(
+            inferred_lambda_expression(&add_left, &variables),
+            Some(result)
+        );
+        assert_eq!(
+            inferred_lambda_expression(&comparison, &variables),
+            Some(TypeRef::Named("bool".into()))
+        );
     }
 
     #[test]

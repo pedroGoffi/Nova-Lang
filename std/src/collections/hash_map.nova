@@ -1,0 +1,126 @@
+use std::collections::vec::Vec;
+use std::collections::pair::Pair;
+use std::core::option::Option;
+use std::core::types::Size;
+use std::core::value::{Eq,Hash,Equatable,Hashable};
+
+pub concept HashMapKey<T> = integer<T> || boolean<T> || (Equatable<T> && Hashable<T>);
+
+// Separate chaining with stable entry indexes. Removal only unlinks one entry;
+// it does not move the remaining keys or values.
+pub class HashMap<K,V> {
+    buckets: Vec<i64>,
+    next: Vec<i64>,
+    keys: Vec<K>,
+    values: Vec<V>,
+    live: Vec<bool>,
+    length: Size,
+}
+
+impl<K: HashMapKey,V> HashMap<K,V> {
+    static fn new() -> Self { return HashMap::with_capacity::<K,V>(16); }
+
+    static fn with_capacity(capacity: Size) -> Self {
+        let mut count: Size = 8;
+        while count < capacity { count = count * 2; }
+        let mut buckets = Vec::new::<i64>();
+        buckets.reserve(count);
+        let mut index: Size = 0;
+        while index < count { buckets.push(-1); index += 1; }
+        return new HashMap<K,V> {
+            buckets: buckets,
+            next: Vec::new::<i64>(),
+            keys: Vec::new::<K>(),
+            values: Vec::new::<V>(),
+            live: Vec::new::<bool>(),
+            length: 0
+        };
+    }
+
+    fn len(self: &HashMap<K,V>) -> Size { return self.length; }
+    fn is_empty(self: &HashMap<K,V>) -> bool { return self.length == 0; }
+    fn index_of(self: &HashMap<K,V>, key: &K) -> i64 {
+        let mut index: i64 = 0;
+        while index < self.keys.len() as i64 {
+            if self.live.get(index) && self.keys.equals_at(index, key) { return index; }
+            index += 1;
+        }
+        return -1;
+    }
+    fn contains_key(self: &HashMap<K,V>, key: &K) -> bool { return self.index_of(key) >= 0; }
+    fn get(self: &HashMap<K,V>, key: &K) -> Option<V> {
+        let index = self.index_of(key);
+        if index < 0 { return None; }
+        return Some(self.values.get(index));
+    }
+    fn get_ref(self: &HashMap<K,V>, key: &K) -> &V {
+        let index = self.index_of(key);
+        if index < 0 { std::core::panic::fail("HashMap key not found"); }
+        return self.values.get_ref(index);
+    }
+    fn insert(self: &mut HashMap<K,V>, key: K, value: V) -> bool {
+        let existing = self.index_of(&key);
+        if existing >= 0 { self.values.set(existing, value); return false; }
+        if (self.length + 1) * 4 >= self.buckets.len() * 3 {
+            self.rehash(self.buckets.len() * 2);
+        }
+        let index = self.keys.len() as i64;
+        let bucket = (index as Size % self.buckets.len()) as i64;
+        self.keys.push(key);
+        self.values.push(value);
+        self.live.push(true);
+        self.next.push(self.buckets.get(bucket));
+        self.buckets.set(bucket, index);
+        self.length += 1;
+        return true;
+    }
+    fn remove(self: &mut HashMap<K,V>, key: &K) -> bool {
+        let target = self.index_of(key);
+        if target < 0 { return false; }
+        let bucket = (target as Size % self.buckets.len()) as i64;
+        let mut previous: i64 = -1;
+        let mut index = self.buckets.get(bucket);
+        while index >= 0 {
+            if index == target {
+                let following = self.next.get(index);
+                if previous < 0 { self.buckets.set(bucket, following); }
+                else { self.next.set(previous, following); }
+                self.live.set(index, false);
+                self.length -= 1;
+                return true;
+            }
+            previous = index;
+            index = self.next.get(index);
+        }
+        return false;
+    }
+    fn clear(self: &mut HashMap<K,V>) -> () {
+        let count = self.buckets.len();
+        self.buckets.clear();
+        let mut index: Size = 0;
+        while index < count { self.buckets.push(-1); index += 1; }
+        self.next.clear(); self.keys.clear(); self.values.clear(); self.live.clear();
+        self.length = 0;
+        return;
+    }
+    fn rehash(self: &mut HashMap<K,V>, capacity: Size) -> () {
+        self.buckets.clear();
+        let mut bucket: Size = 0;
+        while bucket < capacity { self.buckets.push(-1); bucket += 1; }
+        let mut index: i64 = 0;
+        while index < self.keys.len() as i64 {
+            if self.live.get(index) {
+                let target = (index as Size % self.buckets.len()) as i64;
+                self.next.set(index, self.buckets.get(target));
+                self.buckets.set(target, index);
+            }
+            index += 1;
+        }
+        return;
+    }
+}
+
+pub enum Entry<K,V> {
+    Vacant(K),
+    Occupied(Pair<K,V>)
+}

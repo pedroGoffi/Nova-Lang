@@ -1,0 +1,49 @@
+use std::core::types::Size;
+use std::core::value::Display;
+use std::text::string::String;
+
+// A source token is deliberately independent from the lexer. Parsers and
+// diagnostics can keep and inspect tokens without retaining a Lexer value.
+pub class Token {
+    pub kind: String,
+    pub lexeme: String,
+    pub index: Size,
+    pub offset: Size,
+    pub line: Size,
+    pub column: Size
+}
+
+impl Display for Token {
+    fn to_string(self: &Token) -> str {
+        return self.lexeme.as_str();
+    }
+}
+
+impl Token {
+    pub static fn new(kind: str, lexeme: String, index: Size, offset: Size, line: Size, column: Size) -> Token {
+        return new Token { kind: String::from(kind), lexeme: lexeme, index: index, offset: offset, line: line, column: column };
+    }
+
+    pub fn is_kind(self: &Self, expected: str) -> bool {
+        return std::text::string::equals_text(self.kind.as_str(), expected);
+    }
+
+    pub fn is_eof(self: &Self) -> bool {
+        return self.is_kind("EOF");
+    }
+
+    pub fn matches(self: &Self, expected: str) -> bool {
+        return std::text::string::equals_text(self.lexeme.as_str(), expected);
+    }
+
+    // Canonical diagnostic representation used by the lexer and parser.
+    // Keeping it on Token avoids duplicating formatting knowledge in every
+    // frontend phase.
+    pub fn describe(self: &Self) -> String {
+        return format!("{} => {}({}) @ {}:{}:{}", self.index, self.kind.as_str(), self.lexeme.as_str(), self.offset, self.line, self.column);
+    }
+
+    pub fn location(self: &Self) -> String {
+        return format!("{}:{}:{}", self.offset, self.line, self.column);
+    }
+}

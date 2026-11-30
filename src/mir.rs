@@ -69,6 +69,7 @@ pub enum Rvalue {
     Field(Operand, usize),
     Array(Vec<Operand>),
     Index(Operand, Operand),
+    Slice(Operand, Operand, Operand),
     AddressOf(Place),
     Deref(Operand),
     Cast(Operand, TypeId),
@@ -178,18 +179,31 @@ impl Builder {
             ExprKind::Bool(b) => Operand::Bool(*b),
             ExprKind::Str(s) => Operand::Str(s.clone(), e.ty),
             ExprKind::Unit => Operand::Unit,
-            ExprKind::If { condition, then_body, else_body, result } => {
+            ExprKind::If {
+                condition,
+                then_body,
+                else_body,
+                result,
+            } => {
                 let cond = self.expression(condition);
                 let yes = self.new_block();
                 let no = self.new_block();
                 let join = self.new_block();
-                self.end(Terminator::Branch { condition: cond, then_bb:yes, else_bb:no });
+                self.end(Terminator::Branch {
+                    condition: cond,
+                    then_bb: yes,
+                    else_bb: no,
+                });
                 self.current = yes;
                 self.statements(then_body);
-                if !self.is_terminated() { self.end(Terminator::Goto(join)); }
+                if !self.is_terminated() {
+                    self.end(Terminator::Goto(join));
+                }
                 self.current = no;
                 self.statements(else_body);
-                if !self.is_terminated() { self.end(Terminator::Goto(join)); }
+                if !self.is_terminated() {
+                    self.end(Terminator::Goto(join));
+                }
                 self.current = join;
                 result.map_or(Operand::Unit, Operand::Local)
             }
@@ -335,6 +349,14 @@ impl Builder {
                 self.assign(dst, Rvalue::Index(array, index));
                 Operand::Local(dst)
             }
+            ExprKind::Slice { value, start, end } => {
+                let value = self.expression(value);
+                let start = self.expression(start);
+                let end = self.expression(end);
+                let dst = self.temp(e.ty);
+                self.assign(dst, Rvalue::Slice(value, start, end));
+                Operand::Local(dst)
+            }
             ExprKind::MoveIndex(array, index) => {
                 let slot = match (&array.kind, &index.kind) {
                     (ExprKind::Local(root), ExprKind::Int(value)) if *value >= 0 => {
@@ -360,31 +382,54 @@ impl Builder {
                     if let Some(flag) = field_flag {
                         let drop_block = self.new_block();
                         let next_block = self.new_block();
-                        self.end(Terminator::Branch { condition: Operand::Local(flag), then_bb: drop_block, else_bb: next_block });
+                        self.end(Terminator::Branch {
+                            condition: Operand::Local(flag),
+                            then_bb: drop_block,
+                            else_bb: next_block,
+                        });
                         self.current = drop_block;
                         self.assign(flag, Rvalue::Use(Operand::Bool(false)));
                         let field_ty = match self.types.kind(self.function.locals[*root]) {
-                            TypeKind::Struct(struct_id) => self.types.structs[struct_id].fields[*index].ty,
+                            TypeKind::Struct(struct_id) => {
+                                self.types.structs[struct_id].fields[*index].ty
+                            }
                             _ => unreachable!("DropStruct root must be a struct"),
                         };
                         let field_value = self.temp(field_ty);
                         self.assign(field_value, Rvalue::Field(Operand::Local(*root), *index));
-                        self.function.blocks[self.current].instructions.push(Instruction::Eval(Rvalue::Call(*drop_fn, vec![Operand::Local(field_value)])));
+                        self.function.blocks[self.current]
+                            .instructions
+                            .push(Instruction::Eval(Rvalue::Call(
+                                *drop_fn,
+                                vec![Operand::Local(field_value)],
+                            )));
                         self.end(Terminator::Goto(next_block));
                         self.current = next_block;
                     } else {
                         let field_ty = match self.types.kind(self.function.locals[*root]) {
-                            TypeKind::Struct(struct_id) => self.types.structs[struct_id].fields[*index].ty,
+                            TypeKind::Struct(struct_id) => {
+                                self.types.structs[struct_id].fields[*index].ty
+                            }
                             _ => unreachable!("DropStruct root must be a struct"),
                         };
                         let field_value = self.temp(field_ty);
                         self.assign(field_value, Rvalue::Field(Operand::Local(*root), *index));
-                        self.function.blocks[self.current].instructions.push(Instruction::Eval(Rvalue::Call(*drop_fn, vec![Operand::Local(field_value)])));
+                        self.function.blocks[self.current]
+                            .instructions
+                            .push(Instruction::Eval(Rvalue::Call(
+                                *drop_fn,
+                                vec![Operand::Local(field_value)],
+                            )));
                     }
                 }
                 Operand::Unit
             }
-            ExprKind::DropArray { root, element, len, drop_fn } => {
+            ExprKind::DropArray {
+                root,
+                element,
+                len,
+                drop_fn,
+            } => {
                 for index in (0..*len).rev() {
                     if let Some(flag) = self.slot_drop_flags.get(&(*root, index)).copied() {
                         let drop_block = self.new_block();
@@ -399,22 +444,36 @@ impl Builder {
                         // The root remains the sole owner; each live slot is
                         // passed to its destructor without reading moved slots.
                         let element_tmp = self.temp(*element);
-                        self.assign(element_tmp, Rvalue::Index(
-                            Operand::Local(*root), Operand::Int(index as i128, self.types.i32())
-                        ));
-                        self.function.blocks[self.current].instructions.push(
-                            Instruction::Eval(Rvalue::Call(*drop_fn, vec![Operand::Local(element_tmp)]))
+                        self.assign(
+                            element_tmp,
+                            Rvalue::Index(
+                                Operand::Local(*root),
+                                Operand::Int(index as i128, self.types.i32()),
+                            ),
                         );
+                        self.function.blocks[self.current]
+                            .instructions
+                            .push(Instruction::Eval(Rvalue::Call(
+                                *drop_fn,
+                                vec![Operand::Local(element_tmp)],
+                            )));
                         self.end(Terminator::Goto(next_block));
                         self.current = next_block;
                     } else {
                         let element_tmp = self.temp(*element);
-                        self.assign(element_tmp, Rvalue::Index(
-                            Operand::Local(*root), Operand::Int(index as i128, self.types.i32())
-                        ));
-                        self.function.blocks[self.current].instructions.push(
-                            Instruction::Eval(Rvalue::Call(*drop_fn, vec![Operand::Local(element_tmp)]))
+                        self.assign(
+                            element_tmp,
+                            Rvalue::Index(
+                                Operand::Local(*root),
+                                Operand::Int(index as i128, self.types.i32()),
+                            ),
                         );
+                        self.function.blocks[self.current]
+                            .instructions
+                            .push(Instruction::Eval(Rvalue::Call(
+                                *drop_fn,
+                                vec![Operand::Local(element_tmp)],
+                            )));
                     }
                 }
                 Operand::Unit
@@ -424,7 +483,9 @@ impl Builder {
                 for projection in &place.projections {
                     match projection {
                         hir::PlaceProjection::Deref => projections.push(PlaceProjection::Deref),
-                        hir::PlaceProjection::Field(index) => projections.push(PlaceProjection::Field(*index)),
+                        hir::PlaceProjection::Field(index) => {
+                            projections.push(PlaceProjection::Field(*index))
+                        }
                         hir::PlaceProjection::Index(index) => {
                             let operand = self.expression(index);
                             projections.push(PlaceProjection::Index(operand));
@@ -432,7 +493,13 @@ impl Builder {
                     }
                 }
                 let dst = self.temp(e.ty);
-                self.assign(dst, Rvalue::AddressOf(Place { root: place.root, projections }));
+                self.assign(
+                    dst,
+                    Rvalue::AddressOf(Place {
+                        root: place.root,
+                        projections,
+                    }),
+                );
                 Operand::Local(dst)
             }
             ExprKind::Deref(ptr) => {
@@ -492,13 +559,17 @@ impl Builder {
                     }
                     // Reinitializing an owner restores every subobject's
                     // initialized state, not just the aggregate root flag.
-                    let field_flags: Vec<LocalId> = self.field_drop_flags.iter()
+                    let field_flags: Vec<LocalId> = self
+                        .field_drop_flags
+                        .iter()
                         .filter_map(|((root, _), flag)| (*root == *local).then_some(*flag))
                         .collect();
                     for flag in field_flags {
                         self.assign(flag, Rvalue::Use(Operand::Bool(true)));
                     }
-                    let slot_flags: Vec<LocalId> = self.slot_drop_flags.iter()
+                    let slot_flags: Vec<LocalId> = self
+                        .slot_drop_flags
+                        .iter()
                         .filter_map(|((root, _), flag)| (*root == *local).then_some(*flag))
                         .collect();
                     for flag in slot_flags {
@@ -541,7 +612,8 @@ impl Builder {
                             self.slot_drop_flags.insert((*owner, slot), flag);
                         }
                     }
-                    if let (Some(owner), ExprKind::DropStruct { fields, .. }) = (owner, &expr.kind) {
+                    if let (Some(owner), ExprKind::DropStruct { fields, .. }) = (owner, &expr.kind)
+                    {
                         for (index, _) in fields {
                             let flag = self.temp(self.types.boolean());
                             self.assign(flag, Rvalue::Use(Operand::Bool(true)));
@@ -779,11 +851,27 @@ pub fn rvalue_ty(rv: &Rvalue, f: &Function, p: &Program) -> Result<TypeId, Strin
             Err("array rvalue requires destination context".into())
         }
         Rvalue::Index(base, _) => match types.kind(operand_ty(base, f, types)?) {
-            TypeKind::Array { element, .. } | TypeKind::Pointer { element, .. } => Ok(element),
+            TypeKind::Array { element, .. }
+            | TypeKind::Slice { element }
+            | TypeKind::Pointer { element, .. } => Ok(element),
+            TypeKind::Reference { element, .. } => match types.kind(element) {
+                TypeKind::Array { element, .. }
+                | TypeKind::Slice { element }
+                | TypeKind::Pointer { element, .. } => Ok(element),
+                _ => Err("indexing a non-array or non-pointer".into()),
+            },
             _ => Err("indexing a non-array or non-pointer".into()),
         },
+        Rvalue::Slice(base, _, _) => match types.kind(operand_ty(base, f, types)?) {
+            TypeKind::Array { element, .. } | TypeKind::Slice { element } => types
+                .find(&TypeKind::Slice { element })
+                .ok_or_else(|| "slice type was not interned".to_string()),
+            _ => Err("slicing a non-array or non-slice".into()),
+        },
         Rvalue::AddressOf(_) => Err("address-of requires destination pointer context".into()),
-        Rvalue::DynObjectRef(_, _) => Err("dyn object construction requires destination context".into()),
+        Rvalue::DynObjectRef(_, _) => {
+            Err("dyn object construction requires destination context".into())
+        }
         Rvalue::Deref(ptr) => match types.kind(operand_ty(ptr, f, types)?) {
             TypeKind::Pointer { element, .. } | TypeKind::Reference { element, .. } => Ok(element),
             _ => Err("dereferencing non-pointer".into()),
@@ -809,7 +897,9 @@ fn check_operand(
 }
 /// Verify that every address projection traverses a genuine struct/array.
 fn place_type(place: &Place, f: &Function, types: &Types) -> Result<TypeId, String> {
-    let mut current = *f.locals.get(place.root)
+    let mut current = *f
+        .locals
+        .get(place.root)
         .ok_or_else(|| format!("invalid place root {}", place.root))?;
     for projection in &place.projections {
         current = match projection {
@@ -821,15 +911,26 @@ fn place_type(place: &Place, f: &Function, types: &Types) -> Result<TypeId, Stri
                 let TypeKind::Struct(id) = types.kind(current) else {
                     return Err("field address on non-struct".into());
                 };
-                types.structs[id].fields.get(*field)
-                    .ok_or_else(|| "invalid field address projection".to_string())?.ty
+                types.structs[id]
+                    .fields
+                    .get(*field)
+                    .ok_or_else(|| "invalid field address projection".to_string())?
+                    .ty
             }
             PlaceProjection::Index(index) => {
                 if operand_ty(index, f, types)? != types.i32() {
                     return Err("array address index must be i32".into());
                 }
                 match types.kind(current) {
-                    TypeKind::Array { element, .. } | TypeKind::Pointer { element, .. } => element,
+                    TypeKind::Array { element, .. }
+                    | TypeKind::Slice { element }
+                    | TypeKind::Pointer { element, .. } => element,
+                    TypeKind::Reference { element, .. } => match types.kind(element) {
+                        TypeKind::Array { element, .. }
+                        | TypeKind::Slice { element }
+                        | TypeKind::Pointer { element, .. } => element,
+                        _ => return Err("indexed address requires an array or pointer".into()),
+                    },
                     _ => return Err("indexed address requires an array or pointer".into()),
                 }
             }
@@ -845,13 +946,20 @@ fn read_operands(rv: &Rvalue) -> Vec<&Operand> {
         | Rvalue::Field(a, _)
         | Rvalue::Deref(a) => vec![a],
         Rvalue::Index(a, b) => vec![a, b],
+        Rvalue::Slice(a, b, c) => vec![a, b, c],
         Rvalue::Binary(_, a, b) => vec![a, b],
         Rvalue::Call(_, values) | Rvalue::StructInit(_, values) | Rvalue::Array(values) => {
             values.iter().collect()
         }
         Rvalue::CallIndirect(ptr, args) => std::iter::once(ptr).chain(args.iter()).collect(),
-        Rvalue::AddressOf(place) => place.projections.iter().filter_map(|projection|
-            match projection { PlaceProjection::Index(op) => Some(op), _ => None }).collect(),
+        Rvalue::AddressOf(place) => place
+            .projections
+            .iter()
+            .filter_map(|projection| match projection {
+                PlaceProjection::Index(op) => Some(op),
+                _ => None,
+            })
+            .collect(),
         Rvalue::DynObjectRef(value, _) => vec![value],
         Rvalue::FnRef(..) => vec![],
     }
@@ -899,7 +1007,10 @@ fn verify_rvalue_contract(rv: &Rvalue, f: &Function, program: &Program) -> Resul
                 | BinaryOp::Shr => integer,
                 BinaryOp::And | BinaryOp::Or => boolean,
                 BinaryOp::Eq | BinaryOp::Ne => {
-                    numeric || boolean || character || matches!(types.kind(lt), TypeKind::Pointer { .. })
+                    numeric
+                        || boolean
+                        || character
+                        || matches!(types.kind(lt), TypeKind::Pointer { .. })
                 }
             };
             if !valid {
@@ -1008,13 +1119,23 @@ fn verify_rvalue_contract(rv: &Rvalue, f: &Function, program: &Program) -> Resul
                 return Err(format!("'{}': array index must be i32", f.name));
             }
         }
+        Rvalue::Slice(_, start, end) => {
+            if operand_ty(start, f, types)? != types.i32()
+                || operand_ty(end, f, types)? != types.i32()
+            {
+                return Err(format!("'{}': slice bounds must be i32", f.name));
+            }
+        }
         _ => {}
     }
     Ok(())
 }
 pub fn verify(program: &Program) -> Result<(), String> {
     for f in &program.functions {
-        if !matches!(f.kind, FunctionKind::Defined) {
+        if !matches!(
+            f.kind,
+            FunctionKind::Defined | FunctionKind::GlobalGet { .. }
+        ) {
             continue;
         }
         if f.blocks.is_empty() {
@@ -1104,7 +1225,8 @@ pub fn verify(program: &Program) -> Result<(), String> {
                             let element_ty = place_type(place, f, &program.types)?;
                             if !matches!(program.types.kind(f.locals[*dst]),
                                 TypeKind::Pointer{element,..}|TypeKind::Reference{element,..}
-                                if element == element_ty) {
+                                if element == element_ty)
+                            {
                                 return Err("invalid address-of destination type".into());
                             }
                         }
@@ -1259,7 +1381,10 @@ pub fn lower(hir: &hir::Program) -> Result<Program, String> {
     let mut functions = Vec::new();
     for f in &hir.functions {
         let mut b = Builder::new(f, &hir.types);
-        if matches!(f.kind, FunctionKind::Defined) {
+        if matches!(
+            f.kind,
+            FunctionKind::Defined | FunctionKind::GlobalGet { .. }
+        ) {
             b.statements(&f.body);
             for block in &mut b.function.blocks {
                 if block.terminator.is_none() {

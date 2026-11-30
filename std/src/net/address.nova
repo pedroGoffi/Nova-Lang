@@ -4,6 +4,12 @@ use std::memory::raw;
 // Linux sockaddr_in: family, network-order port, IPv4 bytes and padding.
 pub class SocketAddress { data: *mut u8, length: i32 }
 
+pub fn pointer(value: &SocketAddress) -> *const u8 {
+    return unsafe { value.data as (*const u8) };
+}
+
+pub fn byte_length(value: &SocketAddress) -> i32 { return value.length; }
+
 impl SocketAddress {
     static fn ipv4(a: i32, b: i32, c: i32, d: i32, port: i32) -> Self {
         let data: *mut u8 = unsafe { raw::alloc_elements::<u8>(16) };

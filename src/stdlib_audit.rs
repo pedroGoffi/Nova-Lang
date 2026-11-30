@@ -22,10 +22,15 @@ pub struct Report {
 
 fn collect_nova(root: &Path, base: &Path, output: &mut BTreeSet<String>) -> Result<(), String> {
     for entry in fs::read_dir(root).map_err(|e| format!("{}: {e}", root.display()))? {
-        let path = entry.map_err(|e| format!("{}: {e}", root.display()))?.path();
+        let path = entry
+            .map_err(|e| format!("{}: {e}", root.display()))?
+            .path();
         if path.is_dir() {
             collect_nova(&path, base, output)?;
-        } else if path.extension().is_some_and(|extension| extension == "nova") {
+        } else if path
+            .extension()
+            .is_some_and(|extension| extension == "nova")
+        {
             let relative = path
                 .strip_prefix(base)
                 .map_err(|e| format!("{}: {e}", path.display()))?;
@@ -61,7 +66,10 @@ fn audit_llvm_intrinsics(
                 audit_llvm_intrinsics(items, &child, errors, found);
             }
             crate::ast::Item::Function(function)
-                if function.attributes.iter().any(|attribute| attribute.name == "llvm_intrinsic") =>
+                if function
+                    .attributes
+                    .iter()
+                    .any(|attribute| attribute.name == "llvm_intrinsic") =>
             {
                 let marker = function
                     .attributes
@@ -69,7 +77,8 @@ fn audit_llvm_intrinsics(
                     .find(|attribute| attribute.name == "llvm_intrinsic")
                     .expect("llvm intrinsic marker was checked above");
                 let compiler_name = format!("std__abi__llvm__{}", function.name);
-                let Some(intrinsic) = crate::llvm_intrinsics::Intrinsic::from_name(&compiler_name) else {
+                let Some(intrinsic) = crate::llvm_intrinsics::Intrinsic::from_name(&compiler_name)
+                else {
                     errors.push(format!(
                         "std::abi::llvm::{} is marked as an LLVM intrinsic but is absent from the compiler registry",
                         function.name
@@ -131,8 +140,16 @@ pub fn inspect(root: &Path) -> Result<Report, String> {
             .collect::<Vec<_>>();
         report.errors.push(format!(
             "compiler/stdlib LLVM intrinsic registry diverged (missing: {}; unexpected: {})",
-            if missing.is_empty() { "none".into() } else { missing.join(", ") },
-            if unexpected.is_empty() { "none".into() } else { unexpected.join(", ") },
+            if missing.is_empty() {
+                "none".into()
+            } else {
+                missing.join(", ")
+            },
+            if unexpected.is_empty() {
+                "none".into()
+            } else {
+                unexpected.join(", ")
+            },
         ));
     }
     fn has_namespace(items: &[crate::ast::Item], path: &[&str]) -> bool {
@@ -168,20 +185,27 @@ pub fn inspect(root: &Path) -> Result<Report, String> {
                 })
                 .collect();
         }
-        items.iter().find_map(|item| {
-            let item = match item {
-                crate::ast::Item::Public(inner) => inner.as_ref(),
-                other => other,
-            };
-            match item {
-                crate::ast::Item::Namespace { name, items } if name == path[0] => {
-                    Some(child_names(items, &path[1..]))
+        items
+            .iter()
+            .find_map(|item| {
+                let item = match item {
+                    crate::ast::Item::Public(inner) => inner.as_ref(),
+                    other => other,
+                };
+                match item {
+                    crate::ast::Item::Namespace { name, items } if name == path[0] => {
+                        Some(child_names(items, &path[1..]))
+                    }
+                    _ => None,
                 }
-                _ => None,
-            }
-        }).unwrap_or_default()
+            })
+            .unwrap_or_default()
     }
-    for required in [&["old", "vec"][..], &["old", "map"][..], &["abi", "native"][..]] {
+    for required in [
+        &["old", "vec"][..],
+        &["old", "map"][..],
+        &["abi", "native"][..],
+    ] {
         if !has_namespace(&embedded_items, required) {
             let available = child_names(&embedded_items, &["old"]);
             report.errors.push(format!(
@@ -237,9 +261,14 @@ pub fn inspect(root: &Path) -> Result<Report, String> {
 
     let helpers = std_src.join(OLD_DIRECTORY).join("helpers.nova");
     if helpers.exists() {
-        let source = fs::read_to_string(&helpers)
-            .map_err(|e| format!("{}: {e}", helpers.display()))?;
-        for required in ["macro_rules! Spawn", "macro_rules! spawn_join", "macro_rules! ensure", "ThreadCallback"] {
+        let source =
+            fs::read_to_string(&helpers).map_err(|e| format!("{}: {e}", helpers.display()))?;
+        for required in [
+            "macro_rules! Spawn",
+            "macro_rules! spawn_join",
+            "macro_rules! ensure",
+            "ThreadCallback",
+        ] {
             if !source.contains(required) {
                 report.errors.push(format!(
                     "stdlib helper contract is missing '{required}' in std/src/{OLD_DIRECTORY}/helpers.nova"
@@ -247,14 +276,20 @@ pub fn inspect(root: &Path) -> Result<Report, String> {
             }
         }
     } else {
-        report.errors.push("stdlib helper contract is missing std/src/old/helpers.nova".into());
+        report
+            .errors
+            .push("stdlib helper contract is missing std/src/old/helpers.nova".into());
     }
 
     let concepts = std_src.join(OLD_DIRECTORY).join("concepts.nova");
     if concepts.exists() {
-        let source = fs::read_to_string(&concepts)
-            .map_err(|e| format!("{}: {e}", concepts.display()))?;
-        for required in ["pub concept Send", "pub concept Sync", "pub concept ThreadCallback"] {
+        let source =
+            fs::read_to_string(&concepts).map_err(|e| format!("{}: {e}", concepts.display()))?;
+        for required in [
+            "pub concept Send",
+            "pub concept Sync",
+            "pub concept ThreadCallback",
+        ] {
             if !source.contains(required) {
                 report.errors.push(format!(
                     "stdlib concurrency contract is missing '{required}' in std/src/{OLD_DIRECTORY}/concepts.nova"
@@ -262,15 +297,18 @@ pub fn inspect(root: &Path) -> Result<Report, String> {
             }
         }
     } else {
-        report.errors.push("stdlib concurrency contract is missing std/src/old/concepts.nova".into());
+        report
+            .errors
+            .push("stdlib concurrency contract is missing std/src/old/concepts.nova".into());
     }
 
     let lib = fs::read_to_string(std_src.join("core/manifest.nova"))
         .map_err(|e| format!("std/src/core/manifest.nova: {e}"))?;
     if !lib.contains("pub mod abi;") {
-        report
-            .errors
-            .push("std/src/core/manifest.nova must expose the compiler ABI boundary as pub mod abi".into());
+        report.errors.push(
+            "std/src/core/manifest.nova must expose the compiler ABI boundary as pub mod abi"
+                .into(),
+        );
     }
     if lib.contains("pub mod raw;") {
         report
@@ -301,7 +339,10 @@ pub fn run(root: &Path) -> Result<(), String> {
     for error in &report.errors {
         eprintln!("error[NOVA-DOCTOR]: {error}");
     }
-    Err(format!("nova doctor found {} issue(s)", report.errors.len()))
+    Err(format!(
+        "nova doctor found {} issue(s)",
+        report.errors.len()
+    ))
 }
 
 #[cfg(test)]
