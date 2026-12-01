@@ -1,0 +1,43 @@
+struct Person {
+    name_sex: String,
+    age: i64
+}
+
+#[inspect_person]
+fn reflection_target() -> unit {
+    return;
+}
+
+#[comptime]
+fn inspect_person() -> unit {
+    let info: TypeInfo = type_by_name("Person");
+    let fields: FieldInfoList = type_fields(info);
+    comptime_print(field_name(fields, 1));
+    comptime_print("Hello, world");
+    return;
+}
+
+#[builtin(type_by_name)]
+fn type_by_name(name: String) -> TypeInfo {
+    return;
+}
+
+#[builtin(type_fields)]
+fn type_fields(info: TypeInfo) -> FieldInfoList {
+    return;
+}
+
+#[builtin(field_name)]
+fn field_name(fields: FieldInfoList, index: i64) -> String {
+    return;
+}
+
+#[builtin(comptime_print)]
+fn comptime_print(value: String) -> unit {
+    return;
+}
+
+fn main() -> i64 {
+
+    return 35 + 34;
+}

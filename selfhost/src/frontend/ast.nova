@@ -266,7 +266,8 @@ pub enum MacroBody {
 
 pub class Attribute {
     pub name: String,
-    pub args: Vec<String>
+    pub args: Vec<String>,
+    pub span: Span
 }
 
 pub class Struct {

@@ -22,7 +22,10 @@ impl<T> Vec<T> {
             length: 0
         };
     }
-    fn len(self: &Vec<T>) -> Size { return self.length; }
+    fn len(self: Self) -> Size { return self.length; }
+    fn len(self: &Self) -> Size { return self.length; }
+    fn len(self: &mut Self) -> Size { return self.length; }
+
     fn count(self: &Vec<T>) -> i64 { return self.length as i64; }
     fn is_empty(self: &Vec<T>) -> bool { return self.length == 0; }
     fn reserve(self: &mut Vec<T>, requested: Size) -> () {

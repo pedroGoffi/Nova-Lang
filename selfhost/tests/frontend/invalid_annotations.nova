@@ -1,0 +1,20 @@
+#[comptime(argument)]
+fn invalid_arguments() -> i64 {
+    return 1;
+}
+
+#[comptime]
+struct InvalidTarget {
+    value: i64
+}
+
+#[builtin]
+trait MissingBuiltinName {
+    fn value() -> i64;
+}
+
+#[comptime]
+#[comptime]
+fn duplicate_annotation() -> i64 {
+    return 2;
+}

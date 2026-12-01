@@ -20,6 +20,27 @@ pub enum SemanticType {
     Named(String)
 }
 
+pub fn semantic_type_from_ref(ty: &TypeRef, types: &Vec<TypeRef>) -> SemanticType {
+    match ty {
+        TypeRef::Named(name) => { return SemanticType::from_name(name.as_str()); },
+        TypeRef::Applied(name, arguments) => {
+            let mut resolved = Vec::new::<SemanticType>();
+            let mut index: i64 = 0;
+            while index < arguments.len() as i64 {
+                let type_id = arguments.get(index);
+                if type_id < types.len() { resolved.push(semantic_type_from_ref(types.get_ref(type_id as i64), types)); }
+                index += 1;
+            }
+            return SemanticType::Applied(String::from(name.as_str()), resolved);
+        },
+        TypeRef::Slice(_) => { return SemanticType::Array; },
+        TypeRef::Array(_, _) => { return SemanticType::Array; },
+        TypeRef::Pointer(_, _) => { return SemanticType::Pointer; },
+        TypeRef::Reference(_, _) => { return SemanticType::Reference; },
+        TypeRef::Function(_, _) => { return SemanticType::Function; }
+    }
+}
+
 impl SemanticType {
     pub fn duplicate(self: &Self) -> SemanticType {
         match self {
@@ -52,13 +73,38 @@ impl SemanticType {
         return SemanticType::Named(String::from(name));
     }
 
+    // Owned canonical identity used by registries and type comparison. Display
+    // remains a borrowed presentation API and therefore cannot construct the
+    // recursive spelling of applied generic types safely.
+    pub fn canonical_name(self: &Self) -> String {
+        match self {
+            SemanticType::Applied(name, arguments) => {
+                let mut result = String::from(name.as_str());
+                result.append("<");
+                let mut index: i64 = 0;
+                while index < arguments.len() as i64 {
+                    if index > 0 { result.append(", "); }
+                    let argument = arguments.get_ref(index);
+                    let argument_name = argument.canonical_name();
+                    result.append(argument_name.as_str());
+                    index += 1;
+                }
+                result.append(">");
+                return result;
+            },
+            _ => { return String::from(self.to_string()); }
+        }
+    }
+
     fn is_unknown(self: &Self) -> bool {
         match self { SemanticType::Unknown => { return true; }, _ => { return false; } }
     }
 
     fn compatible(self: &Self, other: &Self) -> bool {
         if self.is_unknown() || other.is_unknown() { return true; }
-        return std::text::string::equals_text(self.to_string(), other.to_string());
+        let left = self.canonical_name();
+        let right = other.canonical_name();
+        return std::text::string::equals_text(left.as_str(), right.as_str());
     }
 }
 
@@ -164,24 +210,7 @@ impl TypeChecker {
     }
 
     fn type_ref_name(self: &Self, ty: &TypeRef, types: &Vec<TypeRef>) -> SemanticType {
-        match ty {
-            TypeRef::Named(name) => { return SemanticType::from_name(name.as_str()); },
-            TypeRef::Applied(name, arguments) => {
-                let mut resolved = Vec::new::<SemanticType>();
-                let mut index: i64 = 0;
-                while index < arguments.len() as i64 {
-                    let type_id = arguments.get(index);
-                    if type_id < types.len() { resolved.push(self.type_ref_name(types.get_ref(type_id as i64), types)); }
-                    index += 1;
-                }
-                return SemanticType::Applied(String::from(name.as_str()), resolved);
-            },
-            TypeRef::Slice(_) => { return SemanticType::Array; },
-            TypeRef::Array(_, _) => { return SemanticType::Array; },
-            TypeRef::Pointer(_, _) => { return SemanticType::Pointer; },
-            TypeRef::Reference(_, _) => { return SemanticType::Reference; },
-            TypeRef::Function(_, _) => { return SemanticType::Function; }
-        }
+        return semantic_type_from_ref(ty, types);
     }
 
     fn collect_function(self: &mut Self, name: String, parameters: &Vec<Param>, result: &TypeRef, type_arena: &Vec<TypeRef>) -> () {
@@ -259,6 +288,24 @@ impl TypeChecker {
             },
             Expr::Array(values) => {
                 return SemanticType::Array;
+            },
+            Expr::StructInit(name, fields) => {
+                let mut index: i64 = 0;
+                while index < fields.len() as i64 {
+                    let field = fields.get_ref(index);
+                    self.infer(&field.value, expressions, type_arena);
+                    index += 1;
+                }
+                return SemanticType::Named(String::from(name.as_str()));
+            },
+            Expr::GenericStructInit(name, _, fields) => {
+                let mut index: i64 = 0;
+                while index < fields.len() as i64 {
+                    let field = fields.get_ref(index);
+                    self.infer(&field.value, expressions, type_arena);
+                    index += 1;
+                }
+                return SemanticType::Named(String::from(name.as_str()));
             },
             Expr::Call(name, args) => { return self.infer_call(name.as_str(), args, expressions, type_arena); },
             Expr::MethodCall(_, _, _, _) => { return SemanticType::Unknown; },
@@ -358,10 +405,20 @@ impl TypeChecker {
         index = 0;
         while index < program.items.len() as i64 {
             let item = program.items.get_ref(index);
-            match item { Item::Function(function) => { self.check_function(function, expressions, type_arena); }, _ => {} }
+            match item { Item::Function(function) => { if !self.is_builtin_function(function) { self.check_function(function, expressions, type_arena); } }, _ => {} }
             index += 1;
         }
         return;
+    }
+
+    fn is_builtin_function(self: &Self, function: &Function) -> bool {
+        let mut index: i64 = 0;
+        while index < function.attributes.len() as i64 {
+            let attribute = function.attributes.get_ref(index);
+            if std::text::string::equals_text(attribute.name.as_str(), "builtin") { return true; }
+            index += 1;
+        }
+        return false;
     }
 
     pub fn finish(self: Self, expression_types: Vec<SemanticType>) -> TypeCheckResult {

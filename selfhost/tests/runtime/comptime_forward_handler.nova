@@ -1,0 +1,15 @@
+#[generate_forward]
+fn generated_before_handler() -> unit {
+    return;
+}
+
+#[comptime]
+fn generate_forward() -> unit {
+    comptime_print("forward annotation handler resolved by FunctionId");
+    return;
+}
+
+#[builtin(comptime_print)]
+fn comptime_print(value: String) -> unit {
+    return;
+}

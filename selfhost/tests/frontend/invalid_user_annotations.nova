@@ -1,0 +1,14 @@
+#[missing_handler]
+fn unresolved_target() -> unit {
+    return;
+}
+
+#[comptime]
+fn invalid_handler(value: i64) -> unit {
+    return;
+}
+
+#[invalid_handler]
+fn invalid_signature_target() -> unit {
+    return;
+}

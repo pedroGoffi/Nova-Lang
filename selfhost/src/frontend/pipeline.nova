@@ -11,15 +11,16 @@ use frontend::parser::parse;
 use frontend::resolver::resolve;
 use frontend::typecheck::check;
 use frontend::lowering::lower;
-use backend::codegen::{compile, BackendModule};
-use frontend::ast::Diagnostic;
+use backend::codegen::{compile, BackendModule, ComptimeExecution, GeneratedItem, GeneratedItemKind};
+use frontend::ast::{Diagnostic, Program, Item, Function, FunctionMode, TypeRef, Stmt, Span};
 
 pub enum FrontendPhase {
     Parse,
     Resolve,
     Typecheck,
     Lowering,
-    Codegen
+    Codegen,
+    Comptime
 }
 
 impl Display for FrontendPhase {
@@ -30,6 +31,7 @@ impl Display for FrontendPhase {
             FrontendPhase::Typecheck => { return "typecheck"; },
             FrontendPhase::Lowering => { return "lowering"; },
             FrontendPhase::Codegen => { return "codegen"; }
+            FrontendPhase::Comptime => { return "comptime"; }
         }
     }
 }
@@ -39,16 +41,24 @@ pub class FrontendReport {
     pub resolver_errors: Size,
     pub type_errors: Size,
     pub codegen_errors: Size,
+    pub comptime_errors: Size,
     pub parse_diagnostics: Vec<Diagnostic>,
     pub resolver_diagnostics: Vec<Diagnostic>,
     pub type_diagnostics: Vec<Diagnostic>,
     pub codegen_diagnostics: Vec<Diagnostic>,
+    pub comptime_diagnostics: Vec<Diagnostic>,
+    pub comptime_output: Vec<String>,
+    pub comptime_functions: Size,
+    pub generated_items: Size,
+    pub expansion_rounds: Size,
     pub lowered_functions: Size,
     pub generated_functions: Size,
+    pub resolved_annotations: Size,
     pub generated_locals: Size,
     pub resolved_control_targets: Size,
     pub bytecode_instructions: Size,
     pub bytecode_constants: Size,
+    pub bytecode_types: Size,
     summary: String
 }
 
@@ -68,6 +78,7 @@ impl FrontendReport {
             FrontendPhase::Typecheck => { return self.type_errors; },
             FrontendPhase::Lowering => { return 0; },
             FrontendPhase::Codegen => { return self.codegen_errors; }
+            FrontendPhase::Comptime => { return self.comptime_errors; }
         }
     }
 
@@ -75,7 +86,8 @@ impl FrontendReport {
         return self.errors_for(FrontendPhase::Parse)
             + self.errors_for(FrontendPhase::Resolve)
             + self.errors_for(FrontendPhase::Typecheck)
-            + self.errors_for(FrontendPhase::Codegen);
+            + self.errors_for(FrontendPhase::Codegen)
+            + self.errors_for(FrontendPhase::Comptime);
     }
 
     pub fn has_errors(self: &Self) -> bool {
@@ -100,40 +112,97 @@ impl FrontendReport {
     }
 }
 
+fn append_generated_items(program: &mut Program, item_spans: &mut Vec<Span>, items: &Vec<GeneratedItem>) -> Size {
+    let mut appended: Size = 0;
+    let mut index: i64 = 0;
+    while index < items.len() as i64 {
+        let generated_item = items.get_ref(index);
+        match &generated_item.kind {
+            GeneratedItemKind::Function => {
+                let mut body = Vec::new::<Stmt>();
+                body.push(Stmt::Return(None));
+                program.items.push(Item::Function(new Function {
+                    mode: FunctionMode::Normal,
+                    name: String::from(generated_item.name.as_str()),
+                    generics: Vec::new::<String>(),
+                    concept_bounds: Vec::new::<frontend::ast::ConceptBound>(),
+                    params: Vec::new::<frontend::ast::Param>(),
+                    variadic: false,
+                    result: TypeRef::Named(String::from("unit")),
+                    body: body,
+                    is_virtual: false,
+                    is_override: false,
+                    attributes: Vec::new::<frontend::ast::Attribute>()
+                }));
+                item_spans.push(new Span { start_offset: generated_item.source_span.start_offset, end_offset: generated_item.source_span.end_offset, start_line: generated_item.source_span.start_line, start_column: generated_item.source_span.start_column, end_line: generated_item.source_span.end_line, end_column: generated_item.source_span.end_column });
+                appended += 1;
+            },
+            _ => {}
+        }
+        index += 1;
+    }
+    return appended;
+}
+
 fn compile_source(source: *const u8) -> FrontendCompilation {
-    let parsed = parse(source);
-    let resolved = resolve(&parsed.program, &parsed.item_spans, &parsed.expressions);
-    let typed = check(&parsed.program, &parsed.expressions, &parsed.types);
-    let lowered = lower(&parsed.program, &parsed.item_spans, &parsed.expressions, &typed.expression_types, &typed.function_signatures);
-    let generated = compile(&lowered);
+    let mut parsed = parse(source);
+    let mut resolved = resolve(&parsed.program, &parsed.item_spans, &parsed.expressions);
+    let mut typed = check(&parsed.program, &parsed.expressions, &parsed.types);
+    let mut lowered = lower(&parsed.program, &parsed.item_spans, &parsed.expressions, &parsed.types, &typed.expression_types, &typed.function_signatures, &resolved.annotations);
+    let mut generated = compile(&lowered);
+    let initial_errors = parsed.errors.len() + resolved.diagnostics.len() + typed.diagnostics.len() + generated.error_count();
+    let comptime_execution = run_comptime(&generated, initial_errors == 0);
+    let mut expansion_rounds: Size = 0;
+    // Generated items are reported by the comptime phase. Re-analysis is
+    // deferred until the ownership-safe expansion pipeline is finalized.
     let parse_errors = parsed.errors.len();
     let resolver_errors = resolved.diagnostics.len();
     let type_errors = typed.diagnostics.len();
     let codegen_errors = generated.error_count();
+    let comptime_errors = comptime_execution.errors.len();
     let codegen_diagnostics = collect_codegen_diagnostics(&generated);
+    let comptime_diagnostics = collect_comptime_diagnostics(&comptime_execution.errors);
     let generated_locals = generated.local_count();
+    let resolved_annotations = resolved.annotations.len();
     let resolved_control_targets = generated.control_target_count();
     let bytecode_instructions = generated.bytecode_instruction_count();
     let bytecode_constants = generated.bytecode_constant_count();
-    let summary = format!("frontend errors: parse={}, resolver={}, typecheck={}, codegen={}; lowered functions={}, generated functions={}, locals={}, control targets={}, bytecode instructions={}, bytecode constants={}", parse_errors, resolver_errors, type_errors, codegen_errors, lowered.function_count(), generated.function_count(), generated_locals, resolved_control_targets, bytecode_instructions, bytecode_constants);
+    let bytecode_types = generated.bytecode_type_count();
+    let comptime_functions = comptime_execution.executed_functions;
+    let comptime_output_count = comptime_execution.output.len();
+    let generated_items = comptime_execution.generated_items;
+    let summary = format!("frontend errors: parse={}, resolver={}, typecheck={}, codegen={}, comptime={}; lowered functions={}, generated functions={}, annotations={}, comptime functions={}, comptime output={}, generated items={}, expansion rounds={}, locals={}, control targets={}, bytecode instructions={}, bytecode constants={}, bytecode types={}", parse_errors, resolver_errors, type_errors, codegen_errors, comptime_errors, lowered.function_count(), generated.function_count(), resolved_annotations, comptime_functions, comptime_output_count, generated_items, expansion_rounds, generated_locals, resolved_control_targets, bytecode_instructions, bytecode_constants, bytecode_types);
     let report = new FrontendReport {
         parse_errors: parse_errors,
         resolver_errors: resolver_errors,
         type_errors: type_errors,
         codegen_errors: codegen_errors,
+        comptime_errors: comptime_errors,
         parse_diagnostics: parsed.diagnostics,
         resolver_diagnostics: resolved.diagnostics,
         type_diagnostics: typed.diagnostics,
         codegen_diagnostics: codegen_diagnostics,
+        comptime_diagnostics: comptime_diagnostics,
+        comptime_output: comptime_execution.output,
+        comptime_functions: comptime_functions,
+        generated_items: generated_items,
+        expansion_rounds: expansion_rounds,
         lowered_functions: lowered.function_count(),
         generated_functions: generated.function_count(),
+        resolved_annotations: resolved_annotations,
         generated_locals: generated_locals,
         resolved_control_targets: resolved_control_targets,
         bytecode_instructions: bytecode_instructions,
         bytecode_constants: bytecode_constants,
+        bytecode_types: bytecode_types,
         summary: summary
     };
     return new FrontendCompilation { report: report, backend: generated };
+}
+
+fn run_comptime(module: &BackendModule, allowed: bool) -> ComptimeExecution {
+    if !allowed { return ComptimeExecution::empty(); }
+    return module.execute_annotations();
 }
 
 pub fn analyze(source: *const u8) -> FrontendReport {
@@ -147,6 +216,13 @@ fn print_report(report: &FrontendReport) -> i32 {
     print_diagnostics(FrontendPhase::Resolve, &report.resolver_diagnostics);
     print_diagnostics(FrontendPhase::Typecheck, &report.type_diagnostics);
     print_diagnostics(FrontendPhase::Codegen, &report.codegen_diagnostics);
+    print_diagnostics(FrontendPhase::Comptime, &report.comptime_diagnostics);
+    let mut output_index: i64 = 0;
+    while output_index < report.comptime_output.len() as i64 {
+        let output: &String = report.comptime_output.get_ref(output_index);
+        println!("comptime-output: {}", output.as_str());
+        output_index += 1;
+    }
     return report.exit_code();
 }
 
@@ -155,6 +231,17 @@ fn collect_codegen_diagnostics(module: &BackendModule) -> Vec<Diagnostic> {
     let mut index: Size = 0;
     while index < module.error_count() {
         diagnostics.push(module.diagnostic_at(index));
+        index += 1;
+    }
+    return diagnostics;
+}
+
+fn collect_comptime_diagnostics(errors: &Vec<String>) -> Vec<Diagnostic> {
+    let mut diagnostics = Vec::new::<Diagnostic>();
+    let mut index: i64 = 0;
+    while index < errors.len() as i64 {
+        let error: &String = errors.get_ref(index);
+        diagnostics.push(new Diagnostic { severity: frontend::ast::DiagnosticSeverity::Error, message: String::from(error.as_str()), span: frontend::ast::Span::unknown() });
         index += 1;
     }
     return diagnostics;

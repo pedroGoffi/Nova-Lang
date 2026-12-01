@@ -342,9 +342,8 @@ instrução `const` sem constante, constante indevida em outra operação, uso d
 valor antes da produção e entrada de função inválida. Os erros são convertidos
 para `CodegenDiagnostic` e invalidam tanto o bytecode quanto o módulo.
 
-Demanda nova: acrescentar verificação de aridade/operação e destinos de salto
-diretamente no bytecode assim que `Jump`, `Break` e `Continue` carregarem um
-alvo numérico em vez de dependerem da tabela estrutural anterior.
+Atualização: aridade e destinos de `BranchIf`, `Jump`, `Break`, `Continue`,
+`BeginBlock` e `EndBlock` são verificados diretamente no bytecode.
 
 Atualização: `Jump`, `Break` e `Continue` no bytecode agora carregam o índice
 numérico da instrução-alvo, resolvido de `ControlTarget.target_id` para a
@@ -409,10 +408,38 @@ incompatível encerram a execução com diagnóstico. Cada slot conserva também
 seu `SemanticType`, evitando que texto com aparência numérica seja aceito como
 inteiro durante a interpretação.
 
-Demanda nova: implementar `bitnot`, operações inteiras bitwise e shifts,
-depois `f64`, escapes de texto, `load`/`store`, branches e chamadas. A execução
-deve ganhar testes de ponta a ponta pelo CLI antes de expandir o conjunto de
-instruções novamente.
+Atualização: `bitnot`, `bitand`, `bitor`, `bitxor`, `shl` e `shr` são
+executáveis sobre inteiros. `load`/`store`, chamadas diretas com frames,
+`BranchIf`, `Jump`, `Break`, `Continue` e delimitadores de bloco também usam o
+executor compartilhado. Continuam pendentes `f64`, decodificação completa de
+escapes, agregados, chamadas indiretas e a representação correta da
+reavaliação de condições em loops.
+
+Atualização: `while` e `loop` possuem região executável explícita. `LoopStart`
+marca o destino de `continue`; as instruções da condição aparecem depois desse
+marcador, `BranchIf` sai para `BlockEnd` quando falso e um `Continue` estrutural
+fecha o back-edge. Como slots SSA são procurados do mais recente para o mais
+antigo, cada iteração produz os novos valores da condição sem reutilizar o
+resultado anterior. Iterações por range e Iterator continuam separadas porque
+precisam materializar estado e binding do elemento.
+
+Atualização: agregados nomeados carregam `member_names` paralelamente aos
+operandos desde `LoweredExpression` até `BytecodeInstruction`. O verificador
+exige a mesma aridade, e `FieldLoad` pesquisa o membro no próprio valor em vez
+de assumir que a ordem do inicializador coincide com a declaração. Arrays usam
+a mesma representação com a lista de nomes vazia e continuam indexáveis.
+
+Atualização: referências de função são valores runtime nominais com
+`FunctionId`. Um `load` não ligado pode resolver um símbolo de função, e
+`CallIndirect` abre o mesmo `ExecutionFrame`, copia argumentos e preserva o
+mesmo `ExecutionContext` usado por chamadas diretas.
+
+Atualização: range e iteração por protocolo são kinds distintos na HIR.
+Ranges carregam binding, início e fim; `ExecutionFrame` mantém `RangeState`
+por instrução, publica o valor corrente como binding, incrementa o estado e
+usa o mesmo back-edge numérico de loops. `for_each` permanece intencionalmente
+sem fallback por índice: sua execução exige baixar chamadas ao Iterator
+canônico, preservando a separação entre protocolo e estado interno da coleção.
 
 Atualização: o CLI selfhost agora expõe `run-selfhost <arquivo>`. Ele executa
 primeiro o pipeline completo, imprime os diagnósticos normais caso haja falha
@@ -686,6 +713,7 @@ O primeiro conjunto planejado é:
 | `comptime.print` | Comptime | Acrescenta texto ao builder de saída/diagnóstico. |
 | `comptime.emit` | Comptime | Acrescenta declaração ou fragmento estruturado ao builder. |
 | `type_info` | Comptime | Converte um `TypeId` em metadados estruturados. |
+| `type_by_name` | Comptime | Resolve um nome canônico explícito para `TypeInfo`. |
 | `type_name` | Comptime | Produz o nome canônico de um tipo. |
 | `type_fields` | Comptime | Consulta os campos e suas propriedades. |
 | `type_methods` | Comptime | Consulta métodos e assinaturas. |
@@ -694,6 +722,13 @@ O comportamento é inspirado na ergonomia de reflexão de Jai, mas os dados
 devem ser valores Nova tipados — por exemplo, `TypeInfo`, `FieldInfo` e
 `MethodInfo` — e não texto ad-hoc. A apresentação textual pertence a `Impl
 Display` ou a APIs de builder, nunca ao typechecker nem ao emitter.
+
+Atualização: `SemanticType::canonical_name()` produz uma identidade owned e
+recursiva para tipos aplicados, como `Result<Vec<i64>, Error>`. Comparação de
+tipos, lowering de assinaturas e registro `BytecodeTypeInfo` não achatam mais
+os argumentos genéricos. O `Impl Display` continua sendo a apresentação
+borrowed simples; identidades que exigem construção usam explicitamente a API
+canônica owned.
 
 ### Builder de compilação
 
@@ -714,19 +749,182 @@ ativa do resolver.
 
 ### Fases de implementação
 
-1. Introduzir `ExecutionMode` e `ExecutionContext`, sem mudar o bytecode.
-2. Fazer `execute_function` receber o contexto e manter `Runtime` como padrão.
-3. Adicionar registro nominal de intrínsecos e rejeitar um intrínseco fora do
-   modo permitido com diagnóstico e `Span` da chamada.
-4. Implementar `comptime.print` ligado a um builder de saída estruturado.
-5. Criar IDs nominais para tipos e os valores `TypeInfo`/`FieldInfo`/
+1. [x] Introduzir `ExecutionMode` e `ExecutionContext`, sem mudar o bytecode.
+2. [x] Fazer `execute_function` receber o contexto e manter `Runtime` como padrão.
+3. [ ] Adicionar registro nominal de intrínsecos e rejeitar um intrínseco fora do
+   modo permitido com diagnóstico e `Span` da chamada. Registro e rejeição já
+   estão concluídos; falta propagar o `Span` da expressão até a instrução.
+4. [x] Implementar `comptime.print` ligado a um builder de saída estruturado.
+   Mensagens e itens gerados ocupam coleções distintas no mesmo builder.
+5. [x] Criar IDs nominais para tipos e os valores `TypeInfo`/`FieldInfo`/
    `MethodInfo` somente para leitura.
-6. Implementar um `CompilationBuilder` que registra itens estruturados e
+6. [x] Implementar um `CompilationBuilder` que registra itens estruturados e
    proveniência, inicialmente sem alterar o programa atual.
-7. Definir a rodada de expansão de annotations, detecção de ciclos, limites de
-   recursos e reinjeção segura dos itens gerados no pipeline.
-8. Só então permitir annotations que emitam itens ou modifiquem o conjunto de
-   declarações compiladas.
+7. [x] Definir a rodada de expansão de annotations, detecção de ciclos, limites
+   de recursos e reinjeção segura dos itens gerados no pipeline para o primeiro
+   kind estrutural suportado.
+8. [x] Permitir que annotations emitam funções `fn() -> unit` vazias através da
+   API estrutural. Outros kinds permanecem fechados até possuírem payloads
+   completos e validadores próprios.
+
+Atualização: chamadas diretas agora carregam `FunctionId` resolvido no
+bytecode. Cada instrução também pode carregar `IntrinsicId`; o texto de
+`detail` ficou restrito a renderização e diagnóstico e não concede
+capacidades. O módulo registra `comptime_print`, `comptime_emit`, `type_info`,
+`type_name`, `type_fields` e `type_methods` a partir de declarações
+`#[builtin(...)]`. Intrínsecos comptime são rejeitados no modo runtime.
+
+Atualização: o executor possui pilha de `ExecutionFrame`, propaga o mesmo
+`ExecutionContext` entre chamadas, transporta argumentos owned, liga nomes de
+parâmetros e devolve o valor ao registrador de destino do chamador. O orçamento
+de instruções e os diagnósticos pertencem à execução inteira. A fixture de
+chamada `main -> add` retorna `42` no binário bootstrap.
+
+Atualização: `comptime_print` consome um argumento pelo registro nominal e
+escreve somente em `ExecutionContext::builder_output`; não escreve no stdout.
+O pipeline já possui uma rodada inicial, posterior a parse/resolver/typecheck/
+codegen válidos, que executa funções marcadas para comptime no mesmo módulo e
+transporta saída e diagnósticos no `FrontendReport`.
+
+Atualização: a seleção de entry points não usa mais o nome textual da
+annotation. O resolver associa a annotation de usuário a um `FunctionId`
+estável, que atravessa `ResolvedAnnotation`, `LoweredAttribute` e
+`BytecodeAttribute`. A rodada comptime agenda exclusivamente atributos que
+carregam essa identidade resolvida. O nome continua apenas como apresentação e
+diagnóstico; uma ocorrência sintática não pode conceder execução por si só.
+O verificador rejeita handler inexistente e handler sem `AnnotationId`.
+
+Demanda nova: o buffer de strings de `comptime_print` é observabilidade
+temporária. A fase 6 deve separar mensagens de diagnóstico de operações de
+geração e introduzir `GeneratedItem`, proveniência e ordem determinística antes
+de qualquer reinjeção no AST.
+
+Atualização: a rodada não executa mais toda função que possua `#[comptime]`.
+Uma função `fn handler() -> unit` marcada como comptime declara um handler; uma
+ocorrência resolvida `#[handler]` em outra função é que agenda sua execução.
+O resolver rejeita handler ausente, sem `#[comptime]`, com parâmetros ou com
+retorno diferente de `unit`. A fixture `comptime_print.nova` cobre o fluxo
+`#[generate] -> generate -> comptime_print`.
+
+Atualização: `ResolvedAnnotation` possui estado explícito de validade.
+Annotations de usuário que falham ao resolver o handler permanecem disponíveis
+para diagnóstico, porém não recebem `AnnotationId` no lowering e não podem ser
+agendadas pelo backend. A fixture `invalid_user_annotations.nova` cobre handler
+ausente e assinatura incompatível.
+
+Atualização: statements de expressão agora baixam para `BytecodeOp::Discard`,
+com aridade verificada e exigência de valor previamente produzido. Eles não
+usam mais `Other` como no-op implícito.
+
+Atualização: `CompilationBuilder` separa mensagens de observabilidade de
+`GeneratedItem`. Cada item possui ID, `GeneratedItemKind`, nome,
+`AnnotationId` de origem e alvo da expansão. O contexto mantém a annotation e
+o alvo ativos durante cada chamada. A reinjeção continua desabilitada enquanto
+nenhum intrínseco estrutural registrar itens válidos.
+
+Atualização: `#[builtin(comptime_emit)]` registra nominalmente o primeiro
+intrínseco estrutural do builder. Ele recebe o nome de uma função, produz um
+`GeneratedItemKind::Function` e preserva annotation, alvo, `Span` e profundidade
+de expansão. Nomes vazios, colisões com o módulo, duplicatas no builder e o
+limite nomeado de itens são rejeitados. `ComptimeExecution` transporta tanto a
+contagem quanto a lista ordenada gerada. A fixture `comptime_emit.nova` cobre
+essa fronteira sem habilitar reinjeção prematura.
+
+Atualização: depois que toda a rodada de annotations termina, funções geradas
+são convertidas em itens AST `fn() -> unit` com corpo vazio e `Span` de
+proveniência. O pipeline executa novamente resolver, typecheck, lowering e
+codegen sobre o programa expandido. Nenhuma tabela é mutada durante sua
+iteração. Colisões com itens existentes e duplicatas na mesma rodada impedem
+ciclos no conjunto de geração atualmente permitido; itens gerados não recebem
+annotations implicitamente. O relatório expõe `expansion_rounds`.
+
+Atualização: o contexto comptime usa um orçamento nomeado de instruções, ao
+contrário do contexto runtime ilimitado. O limite pertence à execução inteira
+e continua compartilhado por todos os frames de chamada.
+
+Atualização: o bytecode possui uma tabela determinística `BytecodeTypeInfo`
+para tipos encontrados nas assinaturas e instruções, com `TypeId`, nome e
+categoria nominal. `RuntimeValue::TypeInfo`, `type_info(value)` e
+`type_name(info)` usam IDs dessa tabela; `type_fields` e `type_methods`
+retornam valores opacos e tipados `FieldInfoList` e `MethodInfoList`, ligados ao
+`TypeId` consultado. Tipos aplicados possuem nomes canônicos recursivos e IDs
+distintos para combinações diferentes de argumentos.
+
+Atualização: o lowering transporta metadados nominais de structs, classes,
+enums e traits. A tabela `BytecodeTypeInfo` preserva kind, campos tipados,
+variantes e assinaturas de métodos de trait com IDs determinísticos. Métodos de
+`impl` são anexados ao tipo-alvo em uma segunda passagem, independentemente da
+ordem de declaração.
+
+Atualização: as listas refletivas possuem leitura nominal indexada por
+`field_count`, `field_name`, `field_type`, `method_count`, `method_name`,
+`method_return_type`, `method_parameter_count` e `method_parameter_type`.
+Índices negativos ou fora dos limites, listas do kind errado e tipos ausentes
+produzem erros determinísticos. Resultados de tipo continuam sendo `TypeInfo`,
+não nomes textuais; `type_name` permanece uma conversão explícita de
+apresentação.
+
+A fixture `comptime_reflection.nova` consulta `Person` por nome canônico,
+obtém sua lista tipada de campos e imprime o primeiro nome através do builder.
+
+Atualização: `ExecutionMode::{Runtime, Comptime}` e `ExecutionContext` foram
+introduzidos no backend. `BackendModule::execute_function` continua criando
+um contexto `Runtime` por padrão, enquanto `execute_function_with_context` e
+`execute_comptime` entram no mesmo executor e no mesmo `BytecodeModule`.
+O contexto já centraliza modo, contador/orçamento opcional de instruções,
+diagnósticos e a saída reservada do builder; ainda não há intrínsecos que
+possam escrever nessa saída.
+
+Constatação registrada: `comptime` é palavra reservada em Nova, portanto a
+fábrica do contexto usa o nome `ExecutionContext::for_comptime()`; o modo e o
+conceito público continuam `Comptime`.
+
+Demanda nova: propagar `ExecutionContext` pelos frames de chamadas quando
+`Call` for executável. O contador de passos precisa continuar pertencendo à
+execução inteira, e não reiniciar em cada frame.
+
+Atualização: o lexer já expunha os delimitadores de attribute, e o parser agora
+preserva `#[nome(args)]` no AST de funções, externs, traits, structs, classes e
+enums. A sintaxe aceita, por exemplo, `#[builtin(iterator)]` e `#[comptime]`.
+O parser não interpreta o nome da annotation: registro, capacidades e erros
+semânticos continuam sendo responsabilidade das próximas fases.
+
+Atualização: `Attribute` agora carrega seu próprio `Span`, abrangendo de `#`
+até `]`. Isso permite que o futuro registro de annotations diagnostique a
+annotation precisa, em vez de usar o item inteiro como fallback.
+
+Atualização: attributes agora atravessam AST, `LoweredFunction`,
+`FunctionSymbol` e `BytecodeFunction`, preservando nome, argumentos e `Span`.
+O backend expõe consulta nominal por `FunctionId`, portanto o executor e a
+futura rodada de annotations não precisam reler strings do código-fonte nem
+consultar o lexer.
+
+Atualização: o resolver agora atribui `AnnotationId` estável e classifica cada
+registro como `Builtin`, `Comptime` ou `User`. Duplicatas são rejeitadas no
+`Span` da segunda ocorrência; `#[comptime]` exige função com corpo e nenhum
+argumento; `#[builtin(...)]` exige exatamente um nome de protocolo. A contagem
+de annotations resolvidas também faz parte do relatório do pipeline.
+
+Constatação registrada: `annotation` é palavra reservada em Nova e não pode ser
+usada como identificador local; a implementação usa `registered` para o valor
+consultado. Isso não altera o nome público do conceito nem sua sintaxe.
+
+Atualização: `AnnotationId` agora atravessa resolver, lowering, símbolos de
+função e `BytecodeAttribute`. O backend expõe consulta por ID; a consulta por
+nome permanece somente para inspeção pública e não participa do agendamento.
+Annotations inválidas não recebem ID, embora seus dados sintáticos continuem
+disponíveis para diagnóstico.
+
+Atualização: o executor não consulta mais `function_has_attribute` nem procura
+o handler pelo nome. A validação textual existe apenas dentro do resolver,
+onde nomes de fonte são transformados em identidades; capacidade e execução no
+backend são decididas exclusivamente pelos IDs propagados.
+
+Atualização: annotations `User` são resolvidas contra funções-annotation e têm
+assinatura validada antes do lowering. A presença isolada de `#[comptime]` não
+torna uma função executável durante a compilação; somente uma ocorrência de
+annotation de usuário validada carrega o `FunctionId` do handler e agenda a
+execução.
 
 ### Critérios de aceite
 
@@ -736,6 +934,29 @@ ativa do resolver.
 - Intrínsecos de comptime falham fora de `Comptime` de modo determinístico.
 - `comptime.print` produz saída no builder sem misturar stdout do compilador.
 - `type_info` expõe dados tipados e estáveis, não strings codificadas.
+
+## Pendências para 100% do selfhost
+
+Esta etapa de bytecode/comptime está funcionalmente próxima do fechamento,
+mas o projeto de selfhosting inteiro só pode ser considerado completo quando:
+
+- [ ] `IteratorIteration` baixar exclusivamente pelo Iterator builtin
+  registrado, resolvendo `next` e `Item` sem conhecer coleções concretas;
+- [ ] chamadas e diagnósticos carregarem o `Span` exato da expressão, não
+  apenas o contexto confiável da função/annotation;
+- [ ] `match`, `defer`, `unsafe`, agregados restantes e chamadas de método
+  possuírem semântica executável completa no backend compartilhado;
+- [ ] todos os kinds de `GeneratedItem` possuírem payload estrutural validado,
+  reinjeção e detecção de ciclos entre múltiplas rodadas;
+- [ ] reflexão incluir variantes de enum, associated types, traits implementados
+  e modificadores de campos/métodos;
+- [ ] seleção de entry point, argumentos do programa e ABI deixarem de assumir
+  `FunctionId(0)`;
+- [ ] o frontend selfhost compilar os próprios módulos e produzir o artefato de
+  saída definido pelo driver sem depender de caminhos especiais do bootstrap;
+- [ ] fixtures e integração completa forem validadas. A execução dessa
+  validação está deliberadamente adiada por solicitação do usuário; nenhum
+  `check` ou `bootstrap-selfhost` deve ser disparado automaticamente.
 - Itens gerados carregam proveniência e participam de diagnósticos normais.
 - Ciclos, excesso de passos e capacidades negadas são diagnósticos, nunca
   panic ou comportamento silencioso.

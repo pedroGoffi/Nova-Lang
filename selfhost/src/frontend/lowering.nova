@@ -2,14 +2,41 @@ use std::core::types::Size;
 use std::core::value::Display;
 use std::collections::vec::Vec;
 use std::text::string::String;
-use frontend::ast::{Program, Item, Function, Stmt, Expr, NamedExpr, BinaryOp, Span};
-use frontend::typecheck::{SemanticType, FunctionSignature};
+use frontend::ast::{Program, Item, Function, Stmt, Expr, NamedExpr, BinaryOp, Span, Attribute};
+use frontend::typecheck::{SemanticType, FunctionSignature, semantic_type_from_ref};
+use frontend::resolver::{ResolvedAnnotation, AnnotationId};
 
 // Stable handles used by the structural IR. They are aliases over the
 // platform-sized integer, but give each relationship a documented meaning.
 pub typedef FunctionId = Size;
 pub typedef ValueId = Size;
 pub typedef BlockId = Size;
+
+pub enum LoweredNominalKind {
+    Struct,
+    Class,
+    Enum,
+    Trait
+}
+
+pub class LoweredFieldMetadata {
+    pub name: String,
+    pub ty: SemanticType
+}
+
+pub class LoweredMethodMetadata {
+    pub name: String,
+    pub parameters: Vec<SemanticType>,
+    pub result: SemanticType
+}
+
+pub class LoweredTypeMetadata {
+    pub name: String,
+    pub kind: LoweredNominalKind,
+    pub fields: Vec<LoweredFieldMetadata>,
+    pub variants: Vec<String>,
+    pub methods: Vec<LoweredMethodMetadata>
+}
 
 pub enum LoweredExpressionKind {
     Literal,
@@ -51,6 +78,7 @@ pub class LoweredExpression {
     pub kind: LoweredExpressionKind,
     pub semantic_type: SemanticType,
     pub operands: Vec<Size>,
+    pub member_names: Vec<String>,
     pub detail: String
 }
 
@@ -67,7 +95,8 @@ pub enum LoweredStatementKind {
     Branch,
     ElseBranch,
     Loop,
-    Iteration,
+    RangeIteration,
+    IteratorIteration,
     Control,
     Expression,
     Defer,
@@ -84,7 +113,8 @@ impl Display for LoweredStatementKind {
             LoweredStatementKind::Branch => { return "branch"; },
             LoweredStatementKind::ElseBranch => { return "else"; },
             LoweredStatementKind::Loop => { return "loop"; },
-            LoweredStatementKind::Iteration => { return "iteration"; },
+            LoweredStatementKind::RangeIteration => { return "range_iteration"; },
+            LoweredStatementKind::IteratorIteration => { return "iterator_iteration"; },
             LoweredStatementKind::Control => { return "control"; },
             LoweredStatementKind::Expression => { return "expression"; },
             LoweredStatementKind::Defer => { return "defer"; },
@@ -101,6 +131,17 @@ pub class LoweredStatement {
     pub assignment_target: String
 }
 
+// Attributes remain structural HIR data. Their semantic meaning is resolved by
+// the annotation registry; lowering only preserves identity, arguments and
+// precise source location.
+pub class LoweredAttribute {
+    pub id: Option<AnnotationId>,
+    pub handler_function: Option<FunctionId>,
+    pub name: String,
+    pub args: Vec<String>,
+    pub source_span: Span
+}
+
 impl Display for LoweredStatement {
     fn to_string(self: &Self) -> str {
         return self.kind.to_string();
@@ -114,8 +155,10 @@ pub class LoweredFunction {
     pub id: FunctionId,
     pub name: String,
     pub parameter_count: Size,
+    pub parameter_names: Vec<String>,
     pub parameter_types: Vec<SemanticType>,
     pub return_type: SemanticType,
+    pub attributes: Vec<LoweredAttribute>,
     pub source_span: Span,
     pub statement_count: Size,
     pub body: Vec<LoweredStatement>,
@@ -130,7 +173,62 @@ impl Display for LoweredFunction {
 
 pub class LoweringResult {
     pub functions: Vec<LoweredFunction>,
-    pub expressions: Vec<LoweredExpression>
+    pub expressions: Vec<LoweredExpression>,
+    pub types: Vec<LoweredTypeMetadata>
+}
+
+fn lower_parameter_types(parameters: &Vec<frontend::ast::Param>, type_arena: &Vec<frontend::ast::TypeRef>) -> Vec<SemanticType> {
+    let mut lowered = Vec::new::<SemanticType>();
+    let mut index: i64 = 0;
+    while index < parameters.len() as i64 {
+        let parameter = parameters.get_ref(index);
+        lowered.push(semantic_type_from_ref(&parameter.ty, type_arena));
+        index += 1;
+    }
+    return lowered;
+}
+
+fn lower_nominal_types(program: &Program, type_arena: &Vec<frontend::ast::TypeRef>) -> Vec<LoweredTypeMetadata> {
+    let mut lowered = Vec::new::<LoweredTypeMetadata>();
+    let mut item_index: i64 = 0;
+    while item_index < program.items.len() as i64 {
+        match program.items.get_ref(item_index) {
+            Item::Struct(value) => {
+                let type_name = String::from(value.name.as_str());
+                let kind = if value.is_class { LoweredNominalKind::Class } else { LoweredNominalKind::Struct };
+                let type_id = lowered.len();
+                lowered.push(new LoweredTypeMetadata { name: type_name, kind: kind, fields: Vec::new::<LoweredFieldMetadata>(), variants: Vec::new::<String>(), methods: Vec::new::<LoweredMethodMetadata>() });
+                let target = lowered.get_mut(type_id as i64);
+                let mut field_index: i64 = 0;
+                while field_index < value.fields.len() as i64 {
+                    let field = value.fields.get_ref(field_index);
+                    let field_name = String::from(field.name.as_str());
+                    let field_type = semantic_type_from_ref(&field.ty, type_arena);
+                    target.fields.push(new LoweredFieldMetadata { name: field_name, ty: field_type });
+                    field_index += 1;
+                }
+            },
+            Item::Enum(value) => {
+                let type_name = String::from(value.name.as_str());
+                let type_id = lowered.len();
+                lowered.push(new LoweredTypeMetadata { name: type_name, kind: LoweredNominalKind::Enum, fields: Vec::new::<LoweredFieldMetadata>(), variants: Vec::new::<String>(), methods: Vec::new::<LoweredMethodMetadata>() });
+                let target = lowered.get_mut(type_id as i64);
+                let mut variant_index: i64 = 0;
+                while variant_index < value.variants.len() as i64 {
+                    let variant = value.variants.get_ref(variant_index);
+                    target.variants.push(String::from(variant.name.as_str()));
+                    variant_index += 1;
+                }
+            },
+            Item::Trait(value) => {
+                let type_name = String::from(value.name.as_str());
+                lowered.push(new LoweredTypeMetadata { name: type_name, kind: LoweredNominalKind::Trait, fields: Vec::new::<LoweredFieldMetadata>(), variants: Vec::new::<String>(), methods: Vec::new::<LoweredMethodMetadata>() });
+            },
+            _ => {}
+        }
+        item_index += 1;
+    }
+    return lowered;
 }
 
 impl LoweringResult {
@@ -145,7 +243,7 @@ impl LoweringResult {
 }
 
 fn signature_type(value: &SemanticType) -> SemanticType {
-    return SemanticType::from_name(value.to_string());
+    return value.duplicate();
 }
 
 fn signature_result(name: str, signatures: &Vec<FunctionSignature>) -> SemanticType {
@@ -169,10 +267,57 @@ fn copy_span(span: &Span) -> Span {
     };
 }
 
-fn lower_function(function: &Function, function_id: FunctionId, source_span: &Span, ast_expressions: &Vec<Expr>, expressions: &mut Vec<LoweredExpression>, typed_expressions: &Vec<SemanticType>, signatures: &Vec<FunctionSignature>) -> LoweredFunction {
+fn resolved_annotation_id(annotations: &Vec<ResolvedAnnotation>, target_name: str, attribute_name: str) -> Option<AnnotationId> {
+    let mut index: i64 = 0;
+    while index < annotations.len() as i64 {
+        let registered = annotations.get_ref(index);
+        if registered.valid && std::text::string::equals_text(registered.target_name.as_str(), target_name)
+            && std::text::string::equals_text(registered.name.as_str(), attribute_name) { return Some(registered.id); }
+        index += 1;
+    }
+    return None;
+}
+
+fn resolved_annotation_handler(annotations: &Vec<ResolvedAnnotation>, target_name: str, attribute_name: str) -> Option<FunctionId> {
+    let mut index: i64 = 0;
+    while index < annotations.len() as i64 {
+        let registered = annotations.get_ref(index);
+        if registered.valid && std::text::string::equals_text(registered.target_name.as_str(), target_name)
+            && std::text::string::equals_text(registered.name.as_str(), attribute_name) { return registered.handler_function; }
+        index += 1;
+    }
+    return None;
+}
+
+fn lower_attributes(target_name: str, attributes: &Vec<Attribute>, annotations: &Vec<ResolvedAnnotation>) -> Vec<LoweredAttribute> {
+    let mut lowered = Vec::new::<LoweredAttribute>();
+    let mut index: i64 = 0;
+    while index < attributes.len() as i64 {
+        let attribute = attributes.get_ref(index);
+        let mut args = Vec::new::<String>();
+        let mut arg_index: i64 = 0;
+        while arg_index < attribute.args.len() as i64 {
+            let arg: &String = attribute.args.get_ref(arg_index);
+            args.push(String::from(arg.as_str()));
+            arg_index += 1;
+        }
+        lowered.push(new LoweredAttribute { id: resolved_annotation_id(annotations, target_name, attribute.name.as_str()), handler_function: resolved_annotation_handler(annotations, target_name, attribute.name.as_str()), name: String::from(attribute.name.as_str()), args: args, source_span: copy_span(&attribute.span) });
+        index += 1;
+    }
+    return lowered;
+}
+
+fn lower_function(function: &Function, function_id: FunctionId, source_span: &Span, ast_expressions: &Vec<Expr>, expressions: &mut Vec<LoweredExpression>, typed_expressions: &Vec<SemanticType>, signatures: &Vec<FunctionSignature>, annotations: &Vec<ResolvedAnnotation>) -> LoweredFunction {
     let expression_start = expressions.len();
     let body = lower_block(&function.body, ast_expressions, expressions, typed_expressions);
     let mut parameter_types = Vec::new::<SemanticType>();
+    let mut parameter_names = Vec::new::<String>();
+    let mut source_parameter_index: i64 = 0;
+    while source_parameter_index < function.params.len() as i64 {
+        let parameter = function.params.get_ref(source_parameter_index);
+        parameter_names.push(String::from(parameter.name.as_str()));
+        source_parameter_index += 1;
+    }
     let return_type = signature_result(function.name.as_str(), signatures);
     let mut signature_index: i64 = 0;
     while signature_index < signatures.len() as i64 {
@@ -197,8 +342,10 @@ fn lower_function(function: &Function, function_id: FunctionId, source_span: &Sp
         id: function_id,
         name: String::from(function.name.as_str()),
         parameter_count: function.params.len(),
+        parameter_names: parameter_names,
         parameter_types: parameter_types,
         return_type: return_type,
+        attributes: lower_attributes(function.name.as_str(), &function.attributes, annotations),
         source_span: copy_span(source_span),
         statement_count: body.len(),
         body: body,
@@ -216,39 +363,7 @@ fn lower_block(statements: &Vec<Stmt>, ast_expressions: &Vec<Expr>, expressions:
     return lowered;
 }
 
-fn lower_expression(expression: &Expr, ast_expressions: &Vec<Expr>, expressions: &mut Vec<LoweredExpression>, typed_expressions: &Vec<SemanticType>) -> Size {
-    let kind = match expression {
-        Expr::Int(_) => { LoweredExpressionKind::Literal },
-        Expr::Float(_) => { LoweredExpressionKind::Literal },
-        Expr::Bool(_) => { LoweredExpressionKind::Literal },
-        Expr::Str(_) => { LoweredExpressionKind::Literal },
-        Expr::Unit => { LoweredExpressionKind::Literal },
-        Expr::Zero(_) => { LoweredExpressionKind::Literal },
-        Expr::Var(_) => { LoweredExpressionKind::Variable },
-        Expr::FunctionRef(_) => { LoweredExpressionKind::Variable },
-        Expr::Unary(_, _) => { LoweredExpressionKind::Unary },
-        Expr::Binary(_, _, _) => { LoweredExpressionKind::Binary },
-        Expr::Call(_, _) => { LoweredExpressionKind::Call },
-        Expr::CallIndirect(_, _) => { LoweredExpressionKind::CallIndirect },
-        Expr::MethodCall(_, _, _, _) => { LoweredExpressionKind::Call },
-        Expr::GenericCall(_, _, _) => { LoweredExpressionKind::Call },
-        Expr::StructInit(_, _) => { LoweredExpressionKind::Aggregate },
-        Expr::GenericStructInit(_, _, _) => { LoweredExpressionKind::Aggregate },
-        Expr::Lambda(_, _, _) => { LoweredExpressionKind::Aggregate },
-        Expr::Array(_) => { LoweredExpressionKind::Aggregate },
-        Expr::Field(_, _) => { LoweredExpressionKind::Field },
-        Expr::Index(_, _) => { LoweredExpressionKind::Index },
-        Expr::Slice(_, _, _) => { LoweredExpressionKind::Access },
-        Expr::AddressOf(_, _) => { LoweredExpressionKind::Access },
-        Expr::Deref(_) => { LoweredExpressionKind::Access },
-        Expr::If(_, _, _) => { LoweredExpressionKind::Control },
-        Expr::Block(_) => { LoweredExpressionKind::Control },
-        Expr::Yield(_) => { LoweredExpressionKind::Control },
-        Expr::Await(_) => { LoweredExpressionKind::Control },
-        Expr::Spread(_) => { LoweredExpressionKind::Control },
-        Expr::Cast(_, _) => { LoweredExpressionKind::Cast },
-        Expr::MacroCall(_, _) => { LoweredExpressionKind::Macro }
-    };
+fn lower_expression_operands(expression: &Expr, ast_expressions: &Vec<Expr>, expressions: &mut Vec<LoweredExpression>, typed_expressions: &Vec<SemanticType>) -> Vec<Size> {
     let mut operands = Vec::new::<Size>();
     match expression {
         Expr::Unary(_, child) => { lower_expression_id(*child, ast_expressions, expressions, typed_expressions, &mut operands); },
@@ -270,11 +385,43 @@ fn lower_expression(expression: &Expr, ast_expressions: &Vec<Expr>, expressions:
         Expr::Await(child) => { lower_expression_id(*child, ast_expressions, expressions, typed_expressions, &mut operands); },
         Expr::Spread(child) => { lower_expression_id(*child, ast_expressions, expressions, typed_expressions, &mut operands); },
         Expr::MacroCall(_, arguments) => { lower_expression_list(arguments, ast_expressions, expressions, typed_expressions, &mut operands); },
-        _ => { }
+        _ => {}
     }
+    return operands;
+}
+
+fn lower_expression_kind(expression: &Expr) -> LoweredExpressionKind {
+    match expression {
+        Expr::Int(_) => { return LoweredExpressionKind::Literal; }, Expr::Float(_) => { return LoweredExpressionKind::Literal; }, Expr::Bool(_) => { return LoweredExpressionKind::Literal; }, Expr::Str(_) => { return LoweredExpressionKind::Literal; }, Expr::Unit => { return LoweredExpressionKind::Literal; }, Expr::Zero(_) => { return LoweredExpressionKind::Literal; },
+        Expr::Var(_) => { return LoweredExpressionKind::Variable; }, Expr::FunctionRef(_) => { return LoweredExpressionKind::Variable; }, Expr::Unary(_, _) => { return LoweredExpressionKind::Unary; }, Expr::Binary(_, _, _) => { return LoweredExpressionKind::Binary; }, Expr::Call(_, _) => { return LoweredExpressionKind::Call; }, Expr::CallIndirect(_, _) => { return LoweredExpressionKind::CallIndirect; }, Expr::MethodCall(_, _, _, _) => { return LoweredExpressionKind::Call; }, Expr::GenericCall(_, _, _) => { return LoweredExpressionKind::Call; }, Expr::StructInit(_, _) => { return LoweredExpressionKind::Aggregate; }, Expr::GenericStructInit(_, _, _) => { return LoweredExpressionKind::Aggregate; }, Expr::Lambda(_, _, _) => { return LoweredExpressionKind::Aggregate; }, Expr::Array(_) => { return LoweredExpressionKind::Aggregate; }, Expr::Field(_, _) => { return LoweredExpressionKind::Field; }, Expr::Index(_, _) => { return LoweredExpressionKind::Index; }, Expr::Slice(_, _, _) => { return LoweredExpressionKind::Access; }, Expr::AddressOf(_, _) => { return LoweredExpressionKind::Access; }, Expr::Deref(_) => { return LoweredExpressionKind::Access; }, Expr::If(_, _, _) => { return LoweredExpressionKind::Control; }, Expr::Block(_) => { return LoweredExpressionKind::Control; }, Expr::Yield(_) => { return LoweredExpressionKind::Control; }, Expr::Await(_) => { return LoweredExpressionKind::Control; }, Expr::Spread(_) => { return LoweredExpressionKind::Control; }, Expr::Cast(_, _) => { return LoweredExpressionKind::Cast; }, Expr::MacroCall(_, _) => { return LoweredExpressionKind::Macro; }
+    }
+}
+
+fn lower_expression_member_names(expression: &Expr) -> Vec<String> {
+    let mut member_names = Vec::new::<String>();
+    match expression {
+        Expr::StructInit(_, fields) => {
+            let mut field_index: i64 = 0;
+            while field_index < fields.len() as i64 { let field = fields.get_ref(field_index); let field_name = String::from(field.name.as_str()); member_names.push(field_name); field_index += 1; }
+        },
+        Expr::GenericStructInit(_, _, fields) => {
+            let mut field_index: i64 = 0;
+            while field_index < fields.len() as i64 { let field = fields.get_ref(field_index); let field_name = String::from(field.name.as_str()); member_names.push(field_name); field_index += 1; }
+        },
+        _ => {}
+    }
+    return member_names;
+}
+
+fn lower_expression(expression: &Expr, ast_expressions: &Vec<Expr>, expressions: &mut Vec<LoweredExpression>, typed_expressions: &Vec<SemanticType>) -> Size {
+    let kind = lower_expression_kind(expression);
+    let operands = lower_expression_operands(expression, ast_expressions, expressions, typed_expressions);
     let detail = expression_detail(expression);
+    let member_names = lower_expression_member_names(expression);
     let id = expressions.len();
-    expressions.push(new LoweredExpression { kind: kind, semantic_type: known_expression_type(expression, typed_expressions), operands: operands, detail: detail });
+    let semantic_type = known_expression_type(expression, typed_expressions);
+    let lowered_expression = new LoweredExpression { kind: kind, semantic_type: semantic_type, operands: operands, member_names: member_names, detail: detail };
+    expressions.push(lowered_expression);
     return id;
 }
 
@@ -294,6 +441,9 @@ fn expression_detail(expression: &Expr) -> String {
         Expr::GenericCall(name, _, _) => { return String::from(name.as_str()); },
         Expr::Var(name) => { return String::from(name.as_str()); },
         Expr::FunctionRef(name) => { return String::from(name.as_str()); },
+        Expr::StructInit(name, _) => { return String::from(name.as_str()); },
+        Expr::GenericStructInit(name, _, _) => { return String::from(name.as_str()); },
+        Expr::Field(_, name) => { return String::from(name.as_str()); },
         Expr::Binary(_, op, _) => { return binary_operator_name(op); },
         Expr::Unary(op, _) => { return unary_operator_name(op); },
         _ => { return String::new(); }
@@ -307,6 +457,8 @@ fn known_expression_type(expression: &Expr, typed_expressions: &Vec<SemanticType
         Expr::Bool(_) => { return SemanticType::Boolean; },
         Expr::Str(_) => { return SemanticType::Text; },
         Expr::Unit => { return SemanticType::Unit; },
+        Expr::StructInit(name, _) => { return SemanticType::Named(String::from(name.as_str())); },
+        Expr::GenericStructInit(name, _, _) => { return SemanticType::Named(String::from(name.as_str())); },
         Expr::Cast(_, target) => {
             match target {
                 frontend::ast::TypeRef::Named(name) => { return SemanticType::from_name(name.as_str()); },
@@ -458,15 +610,15 @@ fn lower_statement(statement: &Stmt, ast_expressions: &Vec<Expr>, expressions: &
         Stmt::Loop(body) => {
             return new LoweredStatement { kind: LoweredStatementKind::Loop, children: lower_block(body, ast_expressions, expressions, typed_expressions), expression_ids: empty_expressions, assignment_target: String::new() };
         },
-        Stmt::For(_, _, _, body) => {
+        Stmt::For(name, _, _, body) => {
             let mut range_ids = Vec::new::<Size>();
             if let Stmt::For(_, start, end, _) = statement { range_ids.push(lower_expression(start, ast_expressions, expressions, typed_expressions)); range_ids.push(lower_expression(end, ast_expressions, expressions, typed_expressions)); }
-            return new LoweredStatement { kind: LoweredStatementKind::Iteration, children: lower_block(body, ast_expressions, expressions, typed_expressions), expression_ids: range_ids, assignment_target: String::new() };
+            return new LoweredStatement { kind: LoweredStatementKind::RangeIteration, children: lower_block(body, ast_expressions, expressions, typed_expressions), expression_ids: range_ids, assignment_target: String::from(name.as_str()) };
         },
-        Stmt::ForEach(_, _, body) => {
+        Stmt::ForEach(name, _, body) => {
             let mut iterable_ids = Vec::new::<Size>();
             if let Stmt::ForEach(_, iterable, _) = statement { iterable_ids.push(lower_expression(iterable, ast_expressions, expressions, typed_expressions)); }
-            return new LoweredStatement { kind: LoweredStatementKind::Iteration, children: lower_block(body, ast_expressions, expressions, typed_expressions), expression_ids: iterable_ids, assignment_target: String::new() };
+            return new LoweredStatement { kind: LoweredStatementKind::IteratorIteration, children: lower_block(body, ast_expressions, expressions, typed_expressions), expression_ids: iterable_ids, assignment_target: String::from(name.as_str()) };
         },
         Stmt::Break => { return new LoweredStatement { kind: LoweredStatementKind::Control, children: Vec::new::<LoweredStatement>(), expression_ids: empty_expressions, assignment_target: String::from("break") }; },
         Stmt::Continue => { return new LoweredStatement { kind: LoweredStatementKind::Control, children: Vec::new::<LoweredStatement>(), expression_ids: empty_expressions, assignment_target: String::from("continue") }; },
@@ -491,7 +643,7 @@ fn lower_statement(statement: &Stmt, ast_expressions: &Vec<Expr>, expressions: &
     }
 }
 
-pub fn lower(program: &Program, item_spans: &Vec<Span>, ast_expressions: &Vec<Expr>, typed_expressions: &Vec<SemanticType>, signatures: &Vec<FunctionSignature>) -> LoweringResult {
+pub fn lower(program: &Program, item_spans: &Vec<Span>, ast_expressions: &Vec<Expr>, type_arena: &Vec<frontend::ast::TypeRef>, typed_expressions: &Vec<SemanticType>, signatures: &Vec<FunctionSignature>, annotations: &Vec<ResolvedAnnotation>) -> LoweringResult {
     let mut functions = Vec::new::<LoweredFunction>();
     let mut expressions = Vec::new::<LoweredExpression>();
     let mut index: i64 = 0;
@@ -499,12 +651,12 @@ pub fn lower(program: &Program, item_spans: &Vec<Span>, ast_expressions: &Vec<Ex
         match program.items.get_ref(index) {
             Item::Function(function) => {
                 let source_span = if index as Size < item_spans.len() { copy_span(item_spans.get_ref(index)) } else { Span::unknown() };
-                let lowered = lower_function(function, functions.len() as FunctionId, &source_span, ast_expressions, &mut expressions, typed_expressions, signatures);
+                let lowered = lower_function(function, functions.len() as FunctionId, &source_span, ast_expressions, &mut expressions, typed_expressions, signatures, annotations);
                 functions.push(lowered);
             }
             _ => { }
         }
         index += 1;
     }
-    return new LoweringResult { functions: functions, expressions: expressions };
+    return new LoweringResult { functions: functions, expressions: expressions, types: lower_nominal_types(program, type_arena) };
 }

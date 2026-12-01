@@ -104,6 +104,42 @@ impl Parser {
         return token.lexeme;
     }
 
+    // Attributes are parsed before their item and retained verbatim enough for
+    // later builtin/comptime registration. Their interpretation belongs to
+    // resolver/typecheck, not to the lexer or syntax parser.
+    fn parse_attributes(self: &mut Self) -> Vec<Attribute> {
+        let mut attributes = Vec::new::<Attribute>();
+        while self.at("#") && self.at_next(1, "[") {
+            let start_span = self.current_span();
+            self.advance();
+            self.advance();
+            let name = self.name();
+            let mut args = Vec::new::<String>();
+            if self.accept("(") {
+                while !self.eof() && !self.at(")") {
+                    args.push(self.take_lexeme());
+                    if !self.accept(",") { break; }
+                }
+                self.expect(")");
+            }
+            self.expect("]");
+            let end_span = self.current_span();
+            attributes.push(new Attribute {
+                name: name,
+                args: args,
+                span: new Span {
+                    start_offset: start_span.start_offset,
+                    end_offset: end_span.start_offset,
+                    start_line: start_span.start_line,
+                    start_column: start_span.start_column,
+                    end_line: end_span.start_line,
+                    end_column: end_span.start_column
+                }
+            });
+        }
+        return attributes;
+    }
+
     fn parse_type(self: &mut Self) -> TypeRef {
         if self.accept("&") {
             let mutable = self.accept("mut");
@@ -402,7 +438,7 @@ impl Parser {
         return self.parse_postfix(Expr::Var(name));
     }
 
-    fn parse_function(self: &mut Self, name: String) -> Function {
+    fn parse_function(self: &mut Self, name: String, attributes: Vec<Attribute>) -> Function {
         self.expect("(");
         let mut params = Vec::new::<Param>();
         if !self.at(")") {
@@ -414,10 +450,10 @@ impl Parser {
         self.expect(")");
         let result = if self.accept("->") { self.parse_type() } else { TypeRef::Named(String::from("unit")) };
         let body = self.parse_block();
-        return new Function { mode: FunctionMode::Normal, name: name, generics: Vec::new::<String>(), concept_bounds: Vec::new::<frontend::ast::ConceptBound>(), params: params, variadic: false, result: result, body: body, is_virtual: false, is_override: false, attributes: Vec::new::<Attribute>() };
+        return new Function { mode: FunctionMode::Normal, name: name, generics: Vec::new::<String>(), concept_bounds: Vec::new::<frontend::ast::ConceptBound>(), params: params, variadic: false, result: result, body: body, is_virtual: false, is_override: false, attributes: attributes };
     }
 
-    fn parse_extern_function(self: &mut Self, name: String) -> ExternFunction {
+    fn parse_extern_function(self: &mut Self, name: String, attributes: Vec<Attribute>) -> ExternFunction {
         self.expect("(");
         let mut params = Vec::new::<Param>();
         if !self.at(")") {
@@ -429,7 +465,7 @@ impl Parser {
         self.expect(")");
         let result = if self.accept("->") { self.parse_type() } else { TypeRef::Named(String::from("unit")) };
         self.expect(";");
-        return new ExternFunction { name: name, params: params, result: result, c_variadic: false, attributes: Vec::new::<Attribute>() };
+        return new ExternFunction { name: name, params: params, result: result, c_variadic: false, attributes: attributes };
     }
 
     fn parse_type_alias(self: &mut Self, name: String) -> TypeAlias {
@@ -439,7 +475,7 @@ impl Parser {
         return new TypeAlias { name: name, target: target };
     }
 
-    fn parse_trait(self: &mut Self, name: String) -> Trait {
+    fn parse_trait(self: &mut Self, name: String, attributes: Vec<Attribute>) -> Trait {
         let mut parents = Vec::new::<String>();
         if self.accept(":") {
             while true {
@@ -471,14 +507,15 @@ impl Parser {
             }
         }
         self.expect("}");
-        return new Trait { attributes: Vec::new::<Attribute>(), name: name, restriction: None, parents: parents, associated_types: Vec::new::<String>(), methods: methods };
+        return new Trait { attributes: attributes, name: name, restriction: None, parents: parents, associated_types: Vec::new::<String>(), methods: methods };
     }
 
     fn parse_impl_body(self: &mut Self, target: TypeRef, trait_name: Option<String>) -> Impl {
         let mut methods = Vec::new::<Function>();
         self.expect("{");
         while !self.eof() && !self.at("}") {
-            if self.accept("fn") { methods.push(self.parse_function(self.name())); }
+            let attributes = self.parse_attributes();
+            if self.accept("fn") { methods.push(self.parse_function(self.name(), attributes)); }
             else { self.report("expected implementation method"); if !self.eof() { self.advance(); } }
         }
         self.expect("}");
@@ -497,7 +534,7 @@ impl Parser {
         return self.parse_impl_body(first, None);
     }
 
-    fn parse_struct(self: &mut Self, name: String, is_class: bool) -> Struct {
+    fn parse_struct(self: &mut Self, name: String, is_class: bool, attributes: Vec<Attribute>) -> Struct {
         let mut fields = Vec::new::<Field>();
         self.expect("{");
         while !self.eof() && !self.at("}") {
@@ -509,10 +546,10 @@ impl Parser {
             fields.push(new Field { name: field_name, ty: ty, default: None, attributes: Vec::new::<Attribute>() });
         }
         self.expect("}");
-        return new Struct { name: name, generics: Vec::new::<String>(), concept_bounds: Vec::new::<frontend::ast::ConceptBound>(), fields: fields, attributes: Vec::new::<Attribute>(), is_class: is_class, parent: None };
+        return new Struct { name: name, generics: Vec::new::<String>(), concept_bounds: Vec::new::<frontend::ast::ConceptBound>(), fields: fields, attributes: attributes, is_class: is_class, parent: None };
     }
 
-    fn parse_enum(self: &mut Self, name: String) -> Enum {
+    fn parse_enum(self: &mut Self, name: String, attributes: Vec<Attribute>) -> Enum {
         let mut variants = Vec::new::<Variant>();
         self.expect("{");
         while !self.eof() && !self.at("}") {
@@ -521,25 +558,26 @@ impl Parser {
             self.accept(",");
         }
         self.expect("}");
-        return new Enum { name: name, generics: Vec::new::<String>(), concept_bounds: Vec::new::<frontend::ast::ConceptBound>(), variants: variants, attributes: Vec::new::<Attribute>() };
+        return new Enum { name: name, generics: Vec::new::<String>(), concept_bounds: Vec::new::<frontend::ast::ConceptBound>(), variants: variants, attributes: attributes };
     }
 
     fn parse_item(self: &mut Self) -> Item {
+        let attributes = self.parse_attributes();
         let public = self.accept("pub");
         if self.accept("fn") {
-            let item = Item::Function(self.parse_function(self.name()));
+            let item = Item::Function(self.parse_function(self.name(), attributes));
             return item;
         }
         if self.accept("extern") {
             self.expect("fn");
-            return Item::Extern(self.parse_extern_function(self.name()));
+            return Item::Extern(self.parse_extern_function(self.name(), attributes));
         }
         if self.accept("type") { return Item::TypeAlias(self.parse_type_alias(self.name())); }
-        if self.accept("trait") { return Item::Trait(self.parse_trait(self.name())); }
+        if self.accept("trait") { return Item::Trait(self.parse_trait(self.name(), attributes)); }
         if self.accept("impl") { return Item::Impl(self.parse_impl()); }
-        if self.accept("struct") { return Item::Struct(self.parse_struct(self.name(), false)); }
-        if self.accept("class") { return Item::Struct(self.parse_struct(self.name(), true)); }
-        if self.accept("enum") { return Item::Enum(self.parse_enum(self.name())); }
+        if self.accept("struct") { return Item::Struct(self.parse_struct(self.name(), false, attributes)); }
+        if self.accept("class") { return Item::Struct(self.parse_struct(self.name(), true, attributes)); }
+        if self.accept("enum") { return Item::Enum(self.parse_enum(self.name(), attributes)); }
         if self.accept("use") {
             let imported_name = self.name();
             while self.accept("::") { self.name(); }

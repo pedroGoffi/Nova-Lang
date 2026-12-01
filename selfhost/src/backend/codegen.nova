@@ -1,5 +1,5 @@
 // Stable backend facade during the migration of the implementation.
-use frontend::lowering::LoweringResult;
+use frontend::lowering::{LoweringResult, LoweredTypeMetadata, LoweredNominalKind, LoweredFieldMetadata, LoweredMethodMetadata};
 use frontend::codegen::{CodegenResult, CodegenDiagnostic, InstructionKind};
 use frontend::ast::{Diagnostic, DiagnosticSeverity, Span};
 use frontend::typecheck::SemanticType;
@@ -32,6 +32,7 @@ pub enum BytecodeOp {
     LoopStart,
     Break,
     Continue,
+    Discard,
     Other
 }
 
@@ -60,6 +61,7 @@ impl Display for BytecodeOp {
             BytecodeOp::LoopStart => { return "loop_start"; },
             BytecodeOp::Break => { return "break"; },
             BytecodeOp::Continue => { return "continue"; },
+            BytecodeOp::Discard => { return "discard"; },
             BytecodeOp::Other => { return "other"; }
         }
     }
@@ -70,11 +72,16 @@ pub class BytecodeInstruction {
     pub function_id: Size,
     pub block_id: Size,
     pub operands: Vec<Size>,
+    pub member_names: Vec<String>,
     pub result: Option<Size>,
     pub value_type: SemanticType,
     pub constant: Option<Size>,
     pub target: Option<Size>,
     pub true_target: Option<Size>,
+    // Calls carry resolved identities. `detail` remains diagnostic text and is
+    // never used to grant an execution capability.
+    pub callee: Option<Size>,
+    pub intrinsic: Option<Size>,
     pub detail: String
 }
 
@@ -87,21 +94,145 @@ pub class BytecodeFunction {
     pub id: Size,
     pub name: String,
     pub entry: Option<Size>,
-    pub instruction_count: Size
+    pub instruction_count: Size,
+    pub parameter_names: Vec<String>,
+    pub parameter_types: Vec<SemanticType>,
+    pub return_type: SemanticType,
+    pub attributes: Vec<BytecodeAttribute>
+}
+
+pub class BytecodeAttribute {
+    pub id: Option<Size>,
+    pub handler_function: Option<Size>,
+    pub name: String,
+    pub args: Vec<String>,
+    pub source_span: Span
+}
+
+pub enum IntrinsicKind {
+    ComptimePrint,
+    ComptimeEmit,
+    TypeInfo,
+    TypeByName,
+    TypeName,
+    TypeFields,
+    TypeMethods,
+    FieldCount,
+    FieldName,
+    FieldType,
+    MethodCount,
+    MethodName,
+    MethodReturnType,
+    MethodParameterCount,
+    MethodParameterType
+}
+
+impl Display for IntrinsicKind {
+    fn to_string(self: &Self) -> str {
+        match self {
+            IntrinsicKind::ComptimePrint => { return "comptime_print"; },
+            IntrinsicKind::ComptimeEmit => { return "comptime_emit"; },
+            IntrinsicKind::TypeInfo => { return "type_info"; },
+            IntrinsicKind::TypeByName => { return "type_by_name"; },
+            IntrinsicKind::TypeName => { return "type_name"; },
+            IntrinsicKind::TypeFields => { return "type_fields"; },
+            IntrinsicKind::TypeMethods => { return "type_methods"; },
+            IntrinsicKind::FieldCount => { return "field_count"; },
+            IntrinsicKind::FieldName => { return "field_name"; },
+            IntrinsicKind::FieldType => { return "field_type"; },
+            IntrinsicKind::MethodCount => { return "method_count"; },
+            IntrinsicKind::MethodName => { return "method_name"; },
+            IntrinsicKind::MethodReturnType => { return "method_return_type"; },
+            IntrinsicKind::MethodParameterCount => { return "method_parameter_count"; },
+            IntrinsicKind::MethodParameterType => { return "method_parameter_type"; }
+        }
+    }
+}
+
+pub class BytecodeIntrinsic {
+    pub id: Size,
+    pub kind: IntrinsicKind,
+    pub function_id: Size,
+    pub name: String
+}
+
+pub enum TypeMetadataKind {
+    Primitive,
+    Named,
+    Applied,
+    Struct,
+    Class,
+    Enum,
+    Trait,
+    Reference,
+    Pointer,
+    Function,
+    Array,
+    Unknown
+}
+
+impl Display for TypeMetadataKind {
+    fn to_string(self: &Self) -> str {
+        match self {
+            TypeMetadataKind::Primitive => { return "primitive"; },
+            TypeMetadataKind::Named => { return "named"; },
+            TypeMetadataKind::Applied => { return "applied"; },
+            TypeMetadataKind::Struct => { return "struct"; },
+            TypeMetadataKind::Class => { return "class"; },
+            TypeMetadataKind::Enum => { return "enum"; },
+            TypeMetadataKind::Trait => { return "trait"; },
+            TypeMetadataKind::Reference => { return "reference"; },
+            TypeMetadataKind::Pointer => { return "pointer"; },
+            TypeMetadataKind::Function => { return "function"; },
+            TypeMetadataKind::Array => { return "array"; },
+            TypeMetadataKind::Unknown => { return "unknown"; }
+        }
+    }
+}
+
+pub class BytecodeFieldInfo {
+    pub id: Size,
+    pub name: String,
+    pub ty: SemanticType
+}
+
+pub class BytecodeMethodInfo {
+    pub id: Size,
+    pub name: String,
+    pub parameter_types: Vec<SemanticType>,
+    pub return_type: SemanticType
+}
+
+pub class BytecodeTypeInfo {
+    pub id: Size,
+    pub name: String,
+    pub kind: TypeMetadataKind,
+    pub fields: Vec<BytecodeFieldInfo>,
+    pub variants: Vec<String>,
+    pub method_infos: Vec<BytecodeMethodInfo>,
+    pub method_count: Size
 }
 
 pub class BytecodeModule {
     pub instructions: Vec<BytecodeInstruction>,
     pub constants: Vec<BytecodeConstant>,
     pub functions: Vec<BytecodeFunction>,
+    pub intrinsics: Vec<BytecodeIntrinsic>,
+    pub types: Vec<BytecodeTypeInfo>,
     pub valid: bool
 }
 
 pub enum RuntimeValue {
     Integer(i64),
+    Float(f64),
     Boolean(bool),
     Text(String),
     Literal(String),
+    TypeInfo(Size),
+    FieldInfoList(Size),
+    MethodInfoList(Size),
+    Function(Size),
+    Aggregate(Vec<String>, Vec<RuntimeValue>),
     Unit
 }
 
@@ -109,12 +240,30 @@ impl RuntimeValue {
     pub fn render(self: &Self) -> String {
         match self {
             RuntimeValue::Integer(value) => { return format!("{}", *value); },
+            RuntimeValue::Float(value) => { return format!("{}", *value); },
             RuntimeValue::Boolean(value) => {
                 if *value { return String::from("true"); }
                 return String::from("false");
             },
             RuntimeValue::Text(value) => { return String::from(value.as_str()); },
             RuntimeValue::Literal(value) => { return String::from(value.as_str()); },
+            RuntimeValue::TypeInfo(id) => { return format!("{}{}", TYPE_INFO_PREFIX, *id); },
+            RuntimeValue::FieldInfoList(id) => { return format!("{}{}", FIELD_INFO_LIST_PREFIX, *id); },
+            RuntimeValue::MethodInfoList(id) => { return format!("{}{}", METHOD_INFO_LIST_PREFIX, *id); },
+            RuntimeValue::Function(id) => { return format!("{}{}", FUNCTION_VALUE_PREFIX, *id); },
+            RuntimeValue::Aggregate(_, values) => {
+                let mut rendered = String::from("[");
+                let mut index: i64 = 0;
+                while index < values.len() as i64 {
+                    if index > 0 { rendered.append(", "); }
+                    let value = values.get_ref(index);
+                    let item = value.render();
+                    rendered.append(item.as_str());
+                    index += 1;
+                }
+                rendered.append("]");
+                return rendered;
+            },
             RuntimeValue::Unit => { return String::from("unit"); }
         }
     }
@@ -138,12 +287,131 @@ pub class RuntimeAlias {
     pub source_id: Size
 }
 
+pub class RangeState {
+    pub instruction_index: Size,
+    pub current: i64,
+    pub end: i64
+}
+
 pub class ExecutionFrame {
     pub function_id: Size,
     pub instruction_pointer: Size,
+    pub return_result: Option<Size>,
     pub values: Vec<RuntimeSlot>,
     pub bindings: Vec<RuntimeBinding>,
-    pub aliases: Vec<RuntimeAlias>
+    pub aliases: Vec<RuntimeAlias>,
+    pub ranges: Vec<RangeState>
+}
+
+// The bytecode executor is shared by regular program execution and comptime.
+// Modes grant capabilities; they never select a separate bytecode format or VM.
+pub enum ExecutionMode {
+    Runtime,
+    Comptime
+}
+
+pub enum GeneratedItemKind {
+    Function,
+    Struct,
+    Enum,
+    Trait,
+    Impl,
+    Field,
+    Attribute
+}
+
+impl Display for GeneratedItemKind {
+    fn to_string(self: &Self) -> str {
+        match self {
+            GeneratedItemKind::Function => { return "function"; },
+            GeneratedItemKind::Struct => { return "struct"; },
+            GeneratedItemKind::Enum => { return "enum"; },
+            GeneratedItemKind::Trait => { return "trait"; },
+            GeneratedItemKind::Impl => { return "impl"; },
+            GeneratedItemKind::Field => { return "field"; },
+            GeneratedItemKind::Attribute => { return "attribute"; }
+        }
+    }
+}
+
+pub class GeneratedItem {
+    pub id: Size,
+    pub kind: GeneratedItemKind,
+    pub name: String,
+    pub annotation_id: Option<Size>,
+    pub target_function: Option<Size>,
+    pub source_span: Span,
+    pub expansion_depth: Size
+}
+
+pub class CompilationBuilder {
+    pub messages: Vec<String>,
+    pub items: Vec<GeneratedItem>
+}
+
+impl CompilationBuilder {
+    pub static fn new() -> CompilationBuilder {
+        return new CompilationBuilder { messages: Vec::new::<String>(), items: Vec::new::<GeneratedItem>() };
+    }
+
+    pub fn print(self: &mut Self, value: String) -> () {
+        self.messages.push(value);
+        return;
+    }
+
+    pub fn has_name(self: &Self, name: str) -> bool {
+        let mut index: i64 = 0;
+        while index < self.items.len() as i64 {
+            let item = self.items.get_ref(index);
+            if std::text::string::equals_text(item.name.as_str(), name) { return true; }
+            index += 1;
+        }
+        return false;
+    }
+
+    pub fn register(self: &mut Self, kind: GeneratedItemKind, name: String, annotation_id: Option<Size>, target_function: Option<Size>, source_span: Span, expansion_depth: Size) -> Size {
+        let id = self.items.len();
+        self.items.push(new GeneratedItem { id: id, kind: kind, name: name, annotation_id: annotation_id, target_function: target_function, source_span: source_span, expansion_depth: expansion_depth });
+        return id;
+    }
+}
+
+impl Display for ExecutionMode {
+    fn to_string(self: &Self) -> str {
+        match self {
+            ExecutionMode::Runtime => { return "runtime"; },
+            ExecutionMode::Comptime => { return "comptime"; }
+        }
+    }
+}
+
+pub class ExecutionContext {
+    pub mode: ExecutionMode,
+    pub instruction_limit: Option<Size>,
+    pub executed_steps: Size,
+    pub diagnostics: Vec<String>,
+    pub active_annotation: Option<Size>,
+    pub active_target: Option<Size>,
+    pub active_source_span: Span,
+    pub expansion_depth: Size,
+    pub builder: CompilationBuilder
+}
+
+impl ExecutionContext {
+    pub static fn runtime() -> ExecutionContext {
+        return new ExecutionContext { mode: ExecutionMode::Runtime, instruction_limit: None, executed_steps: 0, diagnostics: Vec::new::<String>(), active_annotation: None, active_target: None, active_source_span: Span::unknown(), expansion_depth: 0, builder: CompilationBuilder::new() };
+    }
+
+    pub static fn for_comptime() -> ExecutionContext {
+        return new ExecutionContext { mode: ExecutionMode::Comptime, instruction_limit: Some(DEFAULT_COMPTIME_INSTRUCTION_LIMIT), executed_steps: 0, diagnostics: Vec::new::<String>(), active_annotation: None, active_target: None, active_source_span: Span::unknown(), expansion_depth: 0, builder: CompilationBuilder::new() };
+    }
+
+    pub fn is_comptime(self: &Self) -> bool {
+        match &self.mode {
+            ExecutionMode::Comptime => { return true; },
+            ExecutionMode::Runtime => { return false; }
+        }
+    }
 }
 
 pub class BytecodeExecution {
@@ -152,6 +420,51 @@ pub class BytecodeExecution {
     pub value: Option<String>,
     pub valid: bool,
     pub errors: Vec<String>
+}
+
+pub class ComptimeExecution {
+    pub executed_functions: Size,
+    pub output: Vec<String>,
+    pub generated_items: Size,
+    pub generated: Vec<GeneratedItem>,
+    pub errors: Vec<String>
+}
+
+impl ComptimeExecution {
+    pub static fn empty() -> ComptimeExecution {
+        return new ComptimeExecution { executed_functions: 0, output: Vec::new::<String>(), generated_items: 0, generated: Vec::new::<GeneratedItem>(), errors: Vec::new::<String>() };
+    }
+}
+
+fn copy_generated_item_kind(kind: &GeneratedItemKind) -> GeneratedItemKind {
+    match kind {
+        GeneratedItemKind::Function => { return GeneratedItemKind::Function; },
+        GeneratedItemKind::Struct => { return GeneratedItemKind::Struct; },
+        GeneratedItemKind::Enum => { return GeneratedItemKind::Enum; },
+        GeneratedItemKind::Trait => { return GeneratedItemKind::Trait; },
+        GeneratedItemKind::Impl => { return GeneratedItemKind::Impl; },
+        GeneratedItemKind::Field => { return GeneratedItemKind::Field; },
+        GeneratedItemKind::Attribute => { return GeneratedItemKind::Attribute; }
+    }
+}
+
+fn copy_generated_items(items: &Vec<GeneratedItem>) -> Vec<GeneratedItem> {
+    let mut copied = Vec::new::<GeneratedItem>();
+    let mut index: i64 = 0;
+    while index < items.len() as i64 {
+        let item = items.get_ref(index);
+        copied.push(new GeneratedItem {
+            id: item.id,
+            kind: copy_generated_item_kind(&item.kind),
+            name: String::from(item.name.as_str()),
+            annotation_id: item.annotation_id,
+            target_function: item.target_function,
+            source_span: new Span { start_offset: item.source_span.start_offset, end_offset: item.source_span.end_offset, start_line: item.source_span.start_line, start_column: item.source_span.start_column, end_line: item.source_span.end_line, end_column: item.source_span.end_column },
+            expansion_depth: item.expansion_depth
+        });
+        index += 1;
+    }
+    return copied;
 }
 
 impl BytecodeModule {
@@ -165,6 +478,14 @@ impl BytecodeModule {
 
     pub fn function_count(self: &Self) -> Size {
         return self.functions.len();
+    }
+
+    pub fn intrinsic_count(self: &Self) -> Size {
+        return self.intrinsics.len();
+    }
+
+    pub fn type_count(self: &Self) -> Size {
+        return self.types.len();
     }
 
     pub fn render(self: &Self) -> String {
@@ -182,7 +503,28 @@ impl BytecodeModule {
                 Some(entry) => { output.append(format!("function {} {} entry={} instructions={}\n", function.id, function.name.as_str(), entry, function.instruction_count).as_str()); },
                 None => { output.append(format!("function {} {} entry=none instructions={}\n", function.id, function.name.as_str(), function.instruction_count).as_str()); }
             }
+            let mut attribute_index: i64 = 0;
+            while attribute_index < function.attributes.len() as i64 {
+                let attribute = function.attributes.get_ref(attribute_index);
+                match attribute.handler_function {
+                    Some(handler) => { output.append(format!("annotation {} target={} handler={} name={}\n", attribute_index, function.id, handler, attribute.name.as_str()).as_str()); },
+                    None => {}
+                }
+                attribute_index += 1;
+            }
             function_index += 1;
+        }
+        let mut intrinsic_index: i64 = 0;
+        while intrinsic_index < self.intrinsics.len() as i64 {
+            let intrinsic = self.intrinsics.get_ref(intrinsic_index);
+            output.append(format!("intrinsic {} {} function={} name={}\n", intrinsic.id, intrinsic.kind.to_string(), intrinsic.function_id, intrinsic.name.as_str()).as_str());
+            intrinsic_index += 1;
+        }
+        let mut type_index: i64 = 0;
+        while type_index < self.types.len() as i64 {
+            let info = self.types.get_ref(type_index);
+            output.append(format!("type {} {} name={} fields={} variants={} methods={}\n", info.id, info.kind.to_string(), info.name.as_str(), info.fields.len(), info.variants.len(), info.method_count).as_str());
+            type_index += 1;
         }
         let mut index: i64 = 0;
         while index < self.instructions.len() as i64 {
@@ -275,6 +617,14 @@ impl BackendModule {
         return bytecode_function_id(&self.bytecode, name);
     }
 
+    pub fn function_has_attribute(self: &Self, function_id: Size, name: str) -> bool {
+        return bytecode_function_has_attribute(&self.bytecode, function_id, name);
+    }
+
+    pub fn function_has_annotation_id(self: &Self, function_id: Size, annotation_id: Size) -> bool {
+        return bytecode_function_has_annotation_id(&self.bytecode, function_id, annotation_id);
+    }
+
     pub fn render_bytecode(self: &Self) -> String {
         return self.bytecode.render();
     }
@@ -283,8 +633,75 @@ impl BackendModule {
         return self.bytecode.constant_count();
     }
 
+    pub fn bytecode_intrinsic_count(self: &Self) -> Size {
+        return self.bytecode.intrinsic_count();
+    }
+
+    pub fn bytecode_type_count(self: &Self) -> Size {
+        return self.bytecode.type_count();
+    }
+
     pub fn execute_function(self: &Self, function_id: Size) -> BytecodeExecution {
-        return execute_function(&self.bytecode, function_id);
+        let mut context = ExecutionContext::runtime();
+        return execute_function_with_context(&self.bytecode, function_id, &mut context);
+    }
+
+    pub fn execute_function_with_context(self: &Self, function_id: Size, context: &mut ExecutionContext) -> BytecodeExecution {
+        return execute_function_with_context(&self.bytecode, function_id, context);
+    }
+
+    pub fn execute_comptime(self: &Self, function_id: Size) -> BytecodeExecution {
+        let mut context = ExecutionContext::for_comptime();
+        return execute_function_with_context(&self.bytecode, function_id, &mut context);
+    }
+
+    // Annotation entry points and their callees share one bytecode format and
+    // one execution context. Host capabilities are dispatched only through
+    // the nominal intrinsic registry built from #[builtin(...)].
+    pub fn execute_annotations(self: &Self) -> ComptimeExecution {
+        let mut context = ExecutionContext::for_comptime();
+        let mut errors = Vec::new::<String>();
+        let mut executed: Size = 0;
+        let mut function_index: i64 = 0;
+        while function_index < self.bytecode.functions.len() as i64 {
+            let target = self.bytecode.functions.get_ref(function_index);
+            let mut attribute_index: i64 = 0;
+            while attribute_index < target.attributes.len() as i64 {
+                let attribute = target.attributes.get_ref(attribute_index);
+                match attribute.handler_function {
+                    Some(handler_id) => {
+                        context.active_annotation = attribute.id;
+                        context.active_target = Some(target.id);
+                        // The context keeps its stable unknown span while the
+                        // annotation executes; diagnostics retain id/target.
+                        let execution = execute_function_with_context(&self.bytecode, handler_id, &mut context);
+                        executed += 1;
+                        let mut error_index: i64 = 0;
+                        while error_index < execution.errors.len() as i64 {
+                            let error: &String = execution.errors.get_ref(error_index);
+                            errors.push(String::from(error.as_str()));
+                            error_index += 1;
+                        }
+                    },
+                    None => {}
+                }
+                context.active_annotation = None;
+                context.active_target = None;
+                attribute_index += 1;
+            }
+            function_index += 1;
+        }
+        let mut diagnostic_index: i64 = 0;
+        while diagnostic_index < context.diagnostics.len() as i64 {
+            let diagnostic: &String = context.diagnostics.get_ref(diagnostic_index);
+            errors.push(String::from(diagnostic.as_str()));
+            diagnostic_index += 1;
+        }
+        return new ComptimeExecution { executed_functions: executed, output: copy_strings(&context.builder.messages), generated_items: context.builder.items.len(), generated: copy_generated_items(&context.builder.items), errors: errors };
+    }
+
+    pub fn execute_comptime_functions(self: &Self) -> ComptimeExecution {
+        return self.execute_annotations();
     }
 }
 
@@ -394,6 +811,7 @@ fn bytecode_op(kind: &InstructionKind) -> BytecodeOp {
         InstructionKind::LoopStart => { return BytecodeOp::LoopStart; },
         InstructionKind::Break => { return BytecodeOp::Break; },
         InstructionKind::Continue => { return BytecodeOp::Continue; },
+        InstructionKind::Expression => { return BytecodeOp::Discard; },
         _ => { return BytecodeOp::Other; }
     }
 }
@@ -406,6 +824,20 @@ fn copy_operands(source: &Vec<Size>) -> Vec<Size> {
         index += 1;
     }
     return operands;
+}
+
+fn instruction_member_names(lowered: &LoweringResult, result: Option<Size>) -> Vec<String> {
+    match result {
+        Some(expression_id) => {
+            if expression_id < lowered.expressions.len() {
+                let expression = lowered.expressions.get_ref(expression_id as i64);
+                let names = &expression.member_names;
+                return copy_strings(names);
+            }
+            return Vec::new::<String>();
+        },
+        None => { return Vec::new::<String>(); }
+    }
 }
 
 fn constant_id(constants: &Vec<BytecodeConstant>, representation: str) -> Option<Size> {
@@ -477,6 +909,13 @@ fn instruction_true_target(kind: &InstructionKind, instruction_index: Size, inst
     }
 }
 
+fn instruction_callee(module: &CodegenResult, kind: &InstructionKind, detail: str) -> Option<Size> {
+    match kind {
+        InstructionKind::Call => { return function_symbol_id(module, detail); },
+        _ => { return None; }
+    }
+}
+
 fn function_entry(instructions: &Vec<BytecodeInstruction>, function_id: Size) -> Option<Size> {
     let mut index: i64 = 0;
     while index < instructions.len() as i64 {
@@ -502,20 +941,339 @@ fn function_instruction_count(instructions: &Vec<BytecodeInstruction>, function_
     return count;
 }
 
+fn copy_strings(values: &Vec<String>) -> Vec<String> {
+    let mut copied = Vec::new::<String>();
+    let mut index: i64 = 0;
+    while index < values.len() as i64 {
+        let value: &String = values.get_ref(index);
+        copied.push(String::from(value.as_str()));
+        index += 1;
+    }
+    return copied;
+}
+
+fn copy_semantic_type(value: &SemanticType) -> SemanticType {
+    match value {
+        SemanticType::Integer => { return SemanticType::Integer; },
+        SemanticType::Float => { return SemanticType::Float; },
+        SemanticType::Boolean => { return SemanticType::Boolean; },
+        SemanticType::Text => { return SemanticType::Text; },
+        SemanticType::Unit => { return SemanticType::Unit; },
+        SemanticType::Array => { return SemanticType::Array; },
+        SemanticType::Applied(name, arguments) => { return SemanticType::Applied(String::from(name.as_str()), copy_semantic_types(arguments)); },
+        SemanticType::Reference => { return SemanticType::Reference; },
+        SemanticType::Pointer => { return SemanticType::Pointer; },
+        SemanticType::Function => { return SemanticType::Function; },
+        SemanticType::Named(name) => { return SemanticType::Named(String::from(name.as_str())); },
+        SemanticType::Unknown => { return SemanticType::Unknown; }
+    }
+}
+
+fn copy_semantic_types(values: &Vec<SemanticType>) -> Vec<SemanticType> {
+    let mut copied = Vec::new::<SemanticType>();
+    let mut index: i64 = 0;
+    while index < values.len() as i64 {
+        copied.push(copy_semantic_type(values.get_ref(index)));
+        index += 1;
+    }
+    return copied;
+}
+
 fn collect_functions(module: &CodegenResult, instructions: &Vec<BytecodeInstruction>) -> Vec<BytecodeFunction> {
     let mut functions = Vec::new::<BytecodeFunction>();
     let mut index: i64 = 0;
     while index < module.function_symbols.len() as i64 {
         let symbol = module.function_symbols.get_ref(index);
+        let mut attributes = Vec::new::<BytecodeAttribute>();
+        let mut attribute_index: i64 = 0;
+        while attribute_index < symbol.attributes.len() as i64 {
+            let attribute = symbol.attributes.get_ref(attribute_index);
+            let mut args = Vec::new::<String>();
+            let mut arg_index: i64 = 0;
+            while arg_index < attribute.args.len() as i64 {
+                let arg: &String = attribute.args.get_ref(arg_index);
+                args.push(String::from(arg.as_str()));
+                arg_index += 1;
+            }
+            attributes.push(new BytecodeAttribute { id: attribute.id, handler_function: attribute.handler_function, name: String::from(attribute.name.as_str()), args: args, source_span: new Span { start_offset: attribute.source_span.start_offset, end_offset: attribute.source_span.end_offset, start_line: attribute.source_span.start_line, start_column: attribute.source_span.start_column, end_line: attribute.source_span.end_line, end_column: attribute.source_span.end_column } });
+            attribute_index += 1;
+        }
         functions.push(new BytecodeFunction {
             id: symbol.id,
             name: String::from(symbol.name.as_str()),
             entry: function_entry(instructions, symbol.id),
-            instruction_count: function_instruction_count(instructions, symbol.id)
+            instruction_count: function_instruction_count(instructions, symbol.id),
+            parameter_names: copy_strings(&symbol.parameter_names),
+            parameter_types: copy_semantic_types(&symbol.parameter_types),
+            return_type: copy_semantic_type(&symbol.return_type),
+            attributes: attributes
         });
         index += 1;
     }
     return functions;
+}
+
+fn intrinsic_kind_from_name(name: str) -> Option<IntrinsicKind> {
+    if std::text::string::equals_text(name, "comptime_print") { return Some(IntrinsicKind::ComptimePrint); }
+    if std::text::string::equals_text(name, "comptime_emit") { return Some(IntrinsicKind::ComptimeEmit); }
+    if std::text::string::equals_text(name, "type_info") { return Some(IntrinsicKind::TypeInfo); }
+    if std::text::string::equals_text(name, "type_by_name") { return Some(IntrinsicKind::TypeByName); }
+    if std::text::string::equals_text(name, "type_name") { return Some(IntrinsicKind::TypeName); }
+    if std::text::string::equals_text(name, "type_fields") { return Some(IntrinsicKind::TypeFields); }
+    if std::text::string::equals_text(name, "type_methods") { return Some(IntrinsicKind::TypeMethods); }
+    if std::text::string::equals_text(name, "field_count") { return Some(IntrinsicKind::FieldCount); }
+    if std::text::string::equals_text(name, "field_name") { return Some(IntrinsicKind::FieldName); }
+    if std::text::string::equals_text(name, "field_type") { return Some(IntrinsicKind::FieldType); }
+    if std::text::string::equals_text(name, "method_count") { return Some(IntrinsicKind::MethodCount); }
+    if std::text::string::equals_text(name, "method_name") { return Some(IntrinsicKind::MethodName); }
+    if std::text::string::equals_text(name, "method_return_type") { return Some(IntrinsicKind::MethodReturnType); }
+    if std::text::string::equals_text(name, "method_parameter_count") { return Some(IntrinsicKind::MethodParameterCount); }
+    if std::text::string::equals_text(name, "method_parameter_type") { return Some(IntrinsicKind::MethodParameterType); }
+    return None;
+}
+
+fn collect_intrinsics(functions: &Vec<BytecodeFunction>) -> Vec<BytecodeIntrinsic> {
+    let mut intrinsics = Vec::new::<BytecodeIntrinsic>();
+    let mut function_index: i64 = 0;
+    while function_index < functions.len() as i64 {
+        let function = functions.get_ref(function_index);
+        let mut attribute_index: i64 = 0;
+        while attribute_index < function.attributes.len() as i64 {
+            let attribute = function.attributes.get_ref(attribute_index);
+            if std::text::string::equals_text(attribute.name.as_str(), "builtin") && attribute.args.len() == 1 {
+                let builtin_name: &String = attribute.args.get_ref(0);
+                match intrinsic_kind_from_name(builtin_name.as_str()) {
+                    Some(kind) => {
+                        let id = intrinsics.len();
+                        intrinsics.push(new BytecodeIntrinsic { id: id, kind: kind, function_id: function.id, name: String::from(builtin_name.as_str()) });
+                    },
+                    None => {}
+                }
+            }
+            attribute_index += 1;
+        }
+        function_index += 1;
+    }
+    return intrinsics;
+}
+
+fn intrinsic_id_for_function(intrinsics: &Vec<BytecodeIntrinsic>, function_id: Size) -> Option<Size> {
+    let mut index: i64 = 0;
+    while index < intrinsics.len() as i64 {
+        let intrinsic = intrinsics.get_ref(index);
+        if intrinsic.function_id == function_id { return Some(intrinsic.id); }
+        index += 1;
+    }
+    return None;
+}
+
+fn type_metadata_kind(ty: &SemanticType) -> TypeMetadataKind {
+    match ty {
+        SemanticType::Integer => { return TypeMetadataKind::Primitive; },
+        SemanticType::Float => { return TypeMetadataKind::Primitive; },
+        SemanticType::Boolean => { return TypeMetadataKind::Primitive; },
+        SemanticType::Text => { return TypeMetadataKind::Primitive; },
+        SemanticType::Unit => { return TypeMetadataKind::Primitive; },
+        SemanticType::Named(_) => { return TypeMetadataKind::Named; },
+        SemanticType::Applied(_, _) => { return TypeMetadataKind::Applied; },
+        SemanticType::Reference => { return TypeMetadataKind::Reference; },
+        SemanticType::Pointer => { return TypeMetadataKind::Pointer; },
+        SemanticType::Function => { return TypeMetadataKind::Function; },
+        SemanticType::Array => { return TypeMetadataKind::Array; },
+        SemanticType::Unknown => { return TypeMetadataKind::Unknown; }
+    }
+}
+
+fn has_type_name(types: &Vec<BytecodeTypeInfo>, name: str) -> bool {
+    let mut index: i64 = 0;
+    while index < types.len() as i64 {
+        let info = types.get_ref(index);
+        if std::text::string::equals_text(info.name.as_str(), name) { return true; }
+        index += 1;
+    }
+    return false;
+}
+
+fn register_semantic_type(types: &mut Vec<BytecodeTypeInfo>, ty: &SemanticType) -> () {
+    let name = ty.canonical_name();
+    if !has_type_name(types, name.as_str()) {
+        let id = types.len();
+        types.push(new BytecodeTypeInfo { id: id, name: name, kind: type_metadata_kind(ty), fields: Vec::new::<BytecodeFieldInfo>(), variants: Vec::new::<String>(), method_infos: Vec::new::<BytecodeMethodInfo>(), method_count: 0 });
+    }
+    match ty {
+        SemanticType::Applied(_, arguments) => {
+            let mut index: i64 = 0;
+            while index < arguments.len() as i64 {
+                register_semantic_type(types, arguments.get_ref(index));
+                index += 1;
+            }
+        },
+        _ => {}
+    }
+    return;
+}
+
+fn nominal_metadata_kind(kind: &LoweredNominalKind) -> TypeMetadataKind {
+    match kind {
+        LoweredNominalKind::Struct => { return TypeMetadataKind::Struct; },
+        LoweredNominalKind::Class => { return TypeMetadataKind::Class; },
+        LoweredNominalKind::Enum => { return TypeMetadataKind::Enum; },
+        LoweredNominalKind::Trait => { return TypeMetadataKind::Trait; }
+    }
+}
+
+fn copy_nominal_fields(source: &Vec<LoweredFieldMetadata>) -> Vec<BytecodeFieldInfo> {
+    let mut fields = Vec::new::<BytecodeFieldInfo>();
+    let mut field_index: i64 = 0;
+    while field_index < source.len() as i64 {
+        let field = source.get_ref(field_index);
+        fields.push(new BytecodeFieldInfo { id: field_index as Size, name: String::from(field.name.as_str()), ty: copy_semantic_type(&field.ty) });
+        field_index += 1;
+    }
+    return fields;
+}
+
+fn copy_nominal_methods(source: &Vec<LoweredMethodMetadata>) -> Vec<BytecodeMethodInfo> {
+    let mut methods = Vec::new::<BytecodeMethodInfo>();
+    let mut method_index: i64 = 0;
+    while method_index < source.len() as i64 {
+        let method = source.get_ref(method_index);
+        methods.push(new BytecodeMethodInfo { id: method_index as Size, name: String::from(method.name.as_str()), parameter_types: copy_semantic_types(&method.parameters), return_type: copy_semantic_type(&method.result) });
+        method_index += 1;
+    }
+    return methods;
+}
+
+fn register_nominal_type(types: &mut Vec<BytecodeTypeInfo>, source: &LoweredTypeMetadata) -> () {
+    let mut index: i64 = 0;
+    while index < types.len() as i64 {
+        let existing = types.get(index);
+
+        if std::text::string::equals_text(
+            existing.name.as_str(),
+            source.name.as_str()
+        ) {
+            break;
+        }
+        index += 1;
+    }
+    let fields = copy_nominal_fields(&source.fields);
+    let variants = copy_strings(&source.variants);
+    let methods = copy_nominal_methods(&source.methods);
+    let method_count = methods.len();
+    let info = new BytecodeTypeInfo {
+        id: index as Size,
+        name: String::from(source.name.as_str()),
+        kind: nominal_metadata_kind(&source.kind),
+        fields: fields,
+        variants: variants,
+        method_infos: methods,
+        method_count: method_count
+    };
+    if index < types.len() as i64 {
+        types.set(index, info);
+    }
+    else {
+        types.push(info);
+    }
+
+}
+
+fn collect_type_metadata(functions: &Vec<BytecodeFunction>, instructions: &Vec<BytecodeInstruction>, nominal_types: &Vec<LoweredTypeMetadata>) -> Vec<BytecodeTypeInfo> {
+    let mut types = Vec::new::<BytecodeTypeInfo>();
+    let mut function_index: i64 = 0;
+    while function_index < functions.len() as i64 {
+        let function = functions.get_ref(function_index);
+        let mut parameter_index: i64 = 0;
+        while parameter_index < function.parameter_types.len() as i64 {
+            register_semantic_type(&mut types, function.parameter_types.get_ref(parameter_index));
+            parameter_index += 1;
+        }
+        register_semantic_type(&mut types, &function.return_type);
+        function_index += 1;
+    }
+    let mut instruction_index: i64 = 0;
+    while instruction_index < instructions.len() as i64 {
+        let instruction = instructions.get_ref(instruction_index);
+        register_semantic_type(&mut types, &instruction.value_type);
+        instruction_index += 1;
+    }
+    let mut nominal_index: i64 = 0;
+    while nominal_index < nominal_types.len() as i64 {
+        register_nominal_type(&mut types, nominal_types.get_ref(nominal_index));
+        nominal_index += 1;
+    }
+    return types;
+}
+
+fn bytecode_type_id(bytecode: &BytecodeModule, ty: &SemanticType) -> Option<Size> {
+    let name = ty.canonical_name();
+    let mut index: i64 = 0;
+    while index < bytecode.types.len() as i64 {
+        let info = bytecode.types.get_ref(index);
+        if std::text::string::equals_text(info.name.as_str(), name.as_str()) { return Some(info.id); }
+        index += 1;
+    }
+    return None;
+}
+
+fn bytecode_type_index(bytecode: &BytecodeModule, type_id: Size) -> Option<Size> {
+    let mut index: i64 = 0;
+    while index < bytecode.types.len() as i64 {
+        let info = bytecode.types.get_ref(index);
+        if info.id == type_id { return Some(index as Size); }
+        index += 1;
+    }
+    return None;
+}
+
+fn function_symbol_id(module: &CodegenResult, name: str) -> Option<Size> {
+    let mut index: i64 = 0;
+    while index < module.function_symbols.len() as i64 {
+        let function = module.function_symbols.get_ref(index);
+        if std::text::string::equals_text(function.name.as_str(), name) { return Some(function.id); }
+        index += 1;
+    }
+    return None;
+}
+
+fn bytecode_function_has_attribute(bytecode: &BytecodeModule, function_id: Size, name: str) -> bool {
+    let mut function_index: i64 = 0;
+    while function_index < bytecode.functions.len() as i64 {
+        let function = bytecode.functions.get_ref(function_index);
+        if function.id == function_id {
+            let mut attribute_index: i64 = 0;
+            while attribute_index < function.attributes.len() as i64 {
+                let attribute = function.attributes.get_ref(attribute_index);
+                if std::text::string::equals_text(attribute.name.as_str(), name) { return true; }
+                attribute_index += 1;
+            }
+            return false;
+        }
+        function_index += 1;
+    }
+    return false;
+}
+
+fn bytecode_function_has_annotation_id(bytecode: &BytecodeModule, function_id: Size, annotation_id: Size) -> bool {
+    let mut function_index: i64 = 0;
+    while function_index < bytecode.functions.len() as i64 {
+        let function = bytecode.functions.get_ref(function_index);
+        if function.id == function_id {
+            let mut attribute_index: i64 = 0;
+            while attribute_index < function.attributes.len() as i64 {
+                let attribute = function.attributes.get_ref(attribute_index);
+                match attribute.id {
+                    Some(id) => { if id == annotation_id { return true; } },
+                    None => {}
+                }
+                attribute_index += 1;
+            }
+            return false;
+        }
+        function_index += 1;
+    }
+    return false;
 }
 
 fn has_constant_id(constants: &Vec<BytecodeConstant>, id: Size) -> bool {
@@ -531,6 +1289,15 @@ fn has_function_id(functions: &Vec<BytecodeFunction>, id: Size) -> bool {
     let mut index: i64 = 0;
     while index < functions.len() as i64 {
         if functions.get_ref(index).id == id { return true; }
+        index += 1;
+    }
+    return false;
+}
+
+fn has_intrinsic_id(intrinsics: &Vec<BytecodeIntrinsic>, id: Size) -> bool {
+    let mut index: i64 = 0;
+    while index < intrinsics.len() as i64 {
+        if intrinsics.get_ref(index).id == id { return true; }
         index += 1;
     }
     return false;
@@ -558,10 +1325,20 @@ fn verify_operand_arity(instruction: &BytecodeInstruction, index: Size, expected
     return;
 }
 
-fn verify_instruction(instructions: &Vec<BytecodeInstruction>, constants: &Vec<BytecodeConstant>, functions: &Vec<BytecodeFunction>, index: Size, errors: &mut Vec<String>) -> () {
+fn verify_instruction(instructions: &Vec<BytecodeInstruction>, constants: &Vec<BytecodeConstant>, functions: &Vec<BytecodeFunction>, intrinsics: &Vec<BytecodeIntrinsic>, index: Size, errors: &mut Vec<String>) -> () {
     let instruction = instructions.get_ref(index as i64);
     if !has_function_id(functions, instruction.function_id) {
         errors.push(format!("bytecode instruction {} references missing function {}", index, instruction.function_id));
+    }
+    match instruction.op {
+        BytecodeOp::Aggregate => {
+            if instruction.member_names.len() > 0 && instruction.member_names.len() != instruction.operands.len() {
+                errors.push(format!("bytecode aggregate instruction {} has {} member names for {} operands", index, instruction.member_names.len(), instruction.operands.len()));
+            }
+        },
+        _ => {
+            if instruction.member_names.len() > 0 { errors.push(format!("bytecode instruction {} carries aggregate member names", index)); }
+        }
     }
     match instruction.op {
         BytecodeOp::Const => {
@@ -587,7 +1364,51 @@ fn verify_instruction(instructions: &Vec<BytecodeInstruction>, constants: &Vec<B
         BytecodeOp::Store => { verify_operand_arity(instruction, index, 1, errors); },
         BytecodeOp::Unary => { verify_operand_arity(instruction, index, 1, errors); },
         BytecodeOp::Binary => { verify_operand_arity(instruction, index, 2, errors); },
+        BytecodeOp::IndexLoad => { verify_operand_arity(instruction, index, 2, errors); },
+        BytecodeOp::FieldLoad => { verify_operand_arity(instruction, index, 1, errors); },
+        BytecodeOp::Cast => { verify_operand_arity(instruction, index, 1, errors); },
+        BytecodeOp::Discard => { verify_operand_arity(instruction, index, 1, errors); },
+        BytecodeOp::BranchIf => { verify_operand_arity(instruction, index, 1, errors); },
+        BytecodeOp::Jump => { verify_operand_arity(instruction, index, 0, errors); },
+        BytecodeOp::Break => { verify_operand_arity(instruction, index, 0, errors); },
+        BytecodeOp::Continue => { verify_operand_arity(instruction, index, 0, errors); },
+        BytecodeOp::BeginBlock => { verify_operand_arity(instruction, index, 0, errors); },
+        BytecodeOp::EndBlock => { verify_operand_arity(instruction, index, 0, errors); },
+        BytecodeOp::LoopStart => {
+            if instruction.operands.len() > 2 { errors.push(format!("bytecode loop_start instruction {} has invalid arity {}", index, instruction.operands.len())); }
+            if instruction.operands.len() > 0 && instruction.detail.is_empty() { errors.push(format!("bytecode loop_start instruction {} has no iteration binding", index)); }
+        },
         _ => {}
+    }
+    match instruction.op {
+        BytecodeOp::Call => {
+            match instruction.callee {
+                Some(callee) => {
+                    if !has_function_id(functions, callee) { errors.push(format!("bytecode call instruction {} references missing function {}", index, callee)); }
+                },
+                None => {}
+            }
+            match instruction.intrinsic {
+                Some(intrinsic) => {
+                    if !has_intrinsic_id(intrinsics, intrinsic) { errors.push(format!("bytecode call instruction {} references missing intrinsic {}", index, intrinsic)); }
+                    match instruction.callee {
+                        Some(_) => {},
+                        None => { errors.push(format!("bytecode call instruction {} has an intrinsic without a resolved callee", index)); }
+                    }
+                },
+                None => {}
+            }
+        },
+        _ => {
+            match instruction.callee {
+                Some(callee) => { errors.push(format!("bytecode instruction {} carries unexpected callee {}", index, callee)); },
+                None => {}
+            }
+            match instruction.intrinsic {
+                Some(intrinsic) => { errors.push(format!("bytecode instruction {} carries unexpected intrinsic {}", index, intrinsic)); },
+                None => {}
+            }
+        }
     }
     match instruction.op {
         BytecodeOp::Jump => {
@@ -620,6 +1441,12 @@ fn verify_instruction(instructions: &Vec<BytecodeInstruction>, constants: &Vec<B
                     if target >= instructions.len() { errors.push(format!("bytecode continue instruction {} targets {} outside the instruction table", index, target)); }
                 },
                 None => { errors.push(format!("bytecode continue instruction {} has no target", index)); }
+            }
+        },
+        BytecodeOp::LoopStart => {
+            match instruction.target {
+                Some(target) => { if target >= instructions.len() { errors.push(format!("bytecode loop_start instruction {} targets {} outside the instruction table", index, target)); } },
+                None => { errors.push(format!("bytecode loop_start instruction {} has no exit target", index)); }
             }
         },
         _ => {
@@ -660,25 +1487,52 @@ fn verify_functions(bytecode: &BytecodeModule, errors: &mut Vec<String>) -> () {
     let mut index: i64 = 0;
     while index < bytecode.functions.len() as i64 {
         let function = bytecode.functions.get_ref(index);
+        let function_id = function.id;
         match function.entry {
             Some(entry) => {
                 if entry >= bytecode.instructions.len() {
-                    errors.push(format!("bytecode function {} has entry {} outside the instruction table", function.id, entry));
+                    errors.push(format!("bytecode function {} has entry {} outside the instruction table", function_id, entry));
                 } else {
                     let entry_instruction = bytecode.instructions.get_ref(entry as i64);
                     match entry_instruction.op {
                         BytecodeOp::EnterFunction => {
-                            if entry_instruction.function_id != function.id {
-                                errors.push(format!("bytecode function {} entry belongs to function {}", function.id, entry_instruction.function_id));
+                            if entry_instruction.function_id != function_id {
+                                errors.push(format!("bytecode function {} entry belongs to function {}", function_id, entry_instruction.function_id));
                             }
                         },
-                        _ => { errors.push(format!("bytecode function {} entry does not begin a function", function.id)); }
+                        _ => { errors.push(format!("bytecode function {} entry does not begin a function", function_id)); }
                     }
                 }
             },
-            None => { errors.push(format!("bytecode function {} has no entry", function.id)); }
+            None => { errors.push(format!("bytecode function {} has no entry", function_id)); }
         }
         index += 1;
+    }
+
+    // Keep annotation verification in its own traversal. Nova references do
+    // not cross the conditional ownership paths used by entry verification.
+    let mut annotation_function_index: i64 = 0;
+    while annotation_function_index < bytecode.functions.len() as i64 {
+        let annotated_function = bytecode.functions.get_ref(annotation_function_index);
+        let annotated_function_id = annotated_function.id;
+        let mut attribute_index: i64 = 0;
+        while attribute_index < annotated_function.attributes.len() as i64 {
+            let attribute = annotated_function.attributes.get_ref(attribute_index);
+            match attribute.handler_function {
+                Some(handler) => {
+                    if !has_function_id(&bytecode.functions, handler) {
+                        errors.push(format!("bytecode annotation {} on function {} references missing handler {}", attribute_index, annotated_function_id, handler));
+                    }
+                    match attribute.id {
+                        Some(_) => {},
+                        None => { errors.push(format!("bytecode annotation {} on function {} has a handler without a resolved annotation id", attribute_index, annotated_function_id)); }
+                    }
+                },
+                None => {}
+            }
+            attribute_index += 1;
+        }
+        annotation_function_index += 1;
     }
     return;
 }
@@ -687,7 +1541,7 @@ fn verify_bytecode(bytecode: &mut BytecodeModule) -> Vec<String> {
     let mut errors = Vec::new::<String>();
     let mut index: Size = 0;
     while index < bytecode.instructions.len() {
-        verify_instruction(&bytecode.instructions, &bytecode.constants, &bytecode.functions, index, &mut errors);
+        verify_instruction(&bytecode.instructions, &bytecode.constants, &bytecode.functions, &bytecode.intrinsics, index, &mut errors);
         index += 1;
     }
     verify_functions(bytecode, &mut errors);
@@ -715,10 +1569,45 @@ fn bytecode_function_id(bytecode: &BytecodeModule, name: str) -> Option<Size> {
     return None;
 }
 
+fn bytecode_function_index(bytecode: &BytecodeModule, function_id: Size) -> Option<Size> {
+    let mut index: i64 = 0;
+    while index < bytecode.functions.len() as i64 {
+        if bytecode.functions.get_ref(index).id == function_id { return Some(index as Size); }
+        index += 1;
+    }
+    return None;
+}
+
+fn bytecode_intrinsic_index(bytecode: &BytecodeModule, intrinsic_id: Size) -> Option<Size> {
+    let mut index: i64 = 0;
+    while index < bytecode.intrinsics.len() as i64 {
+        if bytecode.intrinsics.get_ref(index).id == intrinsic_id { return Some(index as Size); }
+        index += 1;
+    }
+    return None;
+}
+
 const ASCII_MINUS: u8 = 45;
 const ASCII_ZERO: u8 = 48;
 const ASCII_NINE: u8 = 57;
+const ASCII_DOUBLE_QUOTE: u8 = 34;
+const ASCII_BACKSLASH: u8 = 92;
+const ASCII_LOWER_N: u8 = 110;
+const ASCII_LOWER_R: u8 = 114;
+const ASCII_LOWER_T: u8 = 116;
 const DECIMAL_BASE: i64 = 10;
+const TYPE_INFO_TYPE_NAME: str = "TypeInfo";
+const TYPE_INFO_PREFIX: str = "type#";
+const TYPE_INFO_PREFIX_LENGTH: Size = 5;
+const FIELD_INFO_LIST_TYPE_NAME: str = "FieldInfoList";
+const FIELD_INFO_LIST_PREFIX: str = "fields#";
+const FIELD_INFO_LIST_PREFIX_LENGTH: Size = 7;
+const METHOD_INFO_LIST_TYPE_NAME: str = "MethodInfoList";
+const METHOD_INFO_LIST_PREFIX: str = "methods#";
+const METHOD_INFO_LIST_PREFIX_LENGTH: Size = 8;
+const FUNCTION_VALUE_PREFIX: str = "fn#";
+const DEFAULT_COMPTIME_INSTRUCTION_LIMIT: Size = 100000;
+const DEFAULT_COMPTIME_GENERATED_ITEM_LIMIT: Size = 1024;
 
 fn parse_decimal_integer(text: &String) -> Option<i64> {
     if text.len() == 0 { return None; }
@@ -740,6 +1629,105 @@ fn parse_decimal_integer(text: &String) -> Option<i64> {
     return Some(value);
 }
 
+fn parse_decimal_float(text: &String) -> Option<f64> {
+    if text.len() == 0 { return None; }
+    let mut index: Size = 0;
+    let mut negative = false;
+    if text.byte_at(index) == ASCII_MINUS { negative = true; index += 1; }
+    if index >= text.len() { return None; }
+    let mut value: f64 = 0.0;
+    let mut has_digit = false;
+    while index < text.len() {
+        let digit = text.byte_at(index);
+        if digit == 46 { break; }
+        if digit < ASCII_ZERO || digit > ASCII_NINE { return None; }
+        value = value * 10.0 + (digit - ASCII_ZERO) as f64;
+        has_digit = true;
+        index += 1;
+    }
+    if index < text.len() && text.byte_at(index) == 46 {
+        index += 1;
+        let mut place: f64 = 0.1;
+        while index < text.len() {
+            let digit = text.byte_at(index);
+            if digit < ASCII_ZERO || digit > ASCII_NINE { return None; }
+            value = value + (digit - ASCII_ZERO) as f64 * place;
+            place = place * 0.1;
+            has_digit = true;
+            index += 1;
+        }
+    }
+    if !has_digit { return None; }
+    if negative { return Some(-value); }
+    return Some(value);
+}
+
+fn decode_text_literal(text: &String) -> String {
+    let mut start: Size = 0;
+    let mut end = text.len();
+    if text.len() >= 2 && text.byte_at(0) == ASCII_DOUBLE_QUOTE && text.byte_at(text.len() - 1) == ASCII_DOUBLE_QUOTE {
+        start = 1;
+        end = text.len() - 1;
+    }
+    let mut result = String::new();
+    let mut index = start;
+    while index < end {
+        let current = text.byte_at(index);
+        if current == ASCII_BACKSLASH && index + 1 < end {
+            let escaped = text.byte_at(index + 1);
+            if escaped == ASCII_LOWER_N { result.append("\n"); }
+            else if escaped == ASCII_LOWER_R { result.append("\r"); }
+            else if escaped == ASCII_LOWER_T { result.append("\t"); }
+            else {
+                let escaped_text = text.substring(index + 1, 1);
+                result.append(escaped_text.as_str());
+            }
+            index += 2;
+        } else {
+            let current_text = text.substring(index, 1);
+            result.append(current_text.as_str());
+            index += 1;
+        }
+    }
+    return result;
+}
+
+fn parse_type_info_id(text: &String) -> Option<Size> {
+    if text.len() <= TYPE_INFO_PREFIX_LENGTH { return None; }
+    let prefix = text.substring(0, TYPE_INFO_PREFIX_LENGTH);
+    if !std::text::string::equals_text(prefix.as_str(), TYPE_INFO_PREFIX) { return None; }
+    let digits = text.substring(TYPE_INFO_PREFIX_LENGTH, text.len() - TYPE_INFO_PREFIX_LENGTH);
+    match parse_decimal_integer(&digits) {
+        Some(value) => {
+            if value < 0 { return None; }
+            return Some(value as Size);
+        },
+        None => { return None; }
+    }
+}
+
+fn parse_field_info_list_id(text: &String) -> Option<Size> {
+    if text.len() <= FIELD_INFO_LIST_PREFIX_LENGTH { return None; }
+    let prefix = text.substring(0, FIELD_INFO_LIST_PREFIX_LENGTH);
+    if !std::text::string::equals_text(prefix.as_str(), FIELD_INFO_LIST_PREFIX) { return None; }
+    let digits = text.substring(FIELD_INFO_LIST_PREFIX_LENGTH, text.len() - FIELD_INFO_LIST_PREFIX_LENGTH);
+    match parse_decimal_integer(&digits) {
+        Some(value) => { if value >= 0 { return Some(value as Size); } return None; },
+        None => { return None; }
+    }
+}
+
+fn parse_method_info_list_id(text: &String) -> Option<Size> {
+    if text.len() <= METHOD_INFO_LIST_PREFIX_LENGTH { return None; }
+    let prefix = text.substring(0, METHOD_INFO_LIST_PREFIX_LENGTH);
+    if !std::text::string::equals_text(prefix.as_str(), METHOD_INFO_LIST_PREFIX) { return None; }
+    let digits = text.substring(METHOD_INFO_LIST_PREFIX_LENGTH, text.len() - METHOD_INFO_LIST_PREFIX_LENGTH);
+    match parse_decimal_integer(&digits) {
+        Some(value) => { if value >= 0 { return Some(value as Size); } return None; },
+        None => { return None; }
+    }
+}
+
 fn literal_from_constant(bytecode: &BytecodeModule, constant_id: Size, value_type: &SemanticType) -> Option<RuntimeValue> {
     let mut index: i64 = 0;
     while index < bytecode.constants.len() as i64 {
@@ -752,12 +1740,18 @@ fn literal_from_constant(bytecode: &BytecodeModule, constant_id: Size, value_typ
                         None => { return Some(RuntimeValue::Literal(String::from(constant.representation.as_str()))); }
                     }
                 },
+                SemanticType::Float => {
+                    match parse_decimal_float(&constant.representation) {
+                        Some(value) => { return Some(RuntimeValue::Float(value)); },
+                        None => { return Some(RuntimeValue::Literal(String::from(constant.representation.as_str()))); }
+                    }
+                },
                 SemanticType::Boolean => {
                     if std::text::string::equals_text(constant.representation.as_str(), "true") { return Some(RuntimeValue::Boolean(true)); }
                     if std::text::string::equals_text(constant.representation.as_str(), "false") { return Some(RuntimeValue::Boolean(false)); }
                     return Some(RuntimeValue::Literal(String::from(constant.representation.as_str())));
                 },
-                SemanticType::Text => { return Some(RuntimeValue::Text(String::from(constant.representation.as_str()))); },
+                SemanticType::Text => { return Some(RuntimeValue::Text(decode_text_literal(&constant.representation))); },
                 SemanticType::Unit => { return Some(RuntimeValue::Unit); },
                 _ => { return Some(RuntimeValue::Literal(String::from(constant.representation.as_str()))); }
             }
@@ -770,8 +1764,14 @@ fn literal_from_constant(bytecode: &BytecodeModule, constant_id: Size, value_typ
 fn runtime_value_type(value: &RuntimeValue) -> SemanticType {
     match value {
         RuntimeValue::Integer(_) => { return SemanticType::Integer; },
+        RuntimeValue::Float(_) => { return SemanticType::Float; },
         RuntimeValue::Boolean(_) => { return SemanticType::Boolean; },
         RuntimeValue::Text(_) => { return SemanticType::Text; },
+        RuntimeValue::TypeInfo(_) => { return SemanticType::Named(String::from(TYPE_INFO_TYPE_NAME)); },
+        RuntimeValue::FieldInfoList(_) => { return SemanticType::Named(String::from(FIELD_INFO_LIST_TYPE_NAME)); },
+        RuntimeValue::MethodInfoList(_) => { return SemanticType::Named(String::from(METHOD_INFO_LIST_TYPE_NAME)); },
+        RuntimeValue::Function(_) => { return SemanticType::Function; },
+        RuntimeValue::Aggregate(_, _) => { return SemanticType::Array; },
         RuntimeValue::Unit => { return SemanticType::Unit; },
         RuntimeValue::Literal(_) => { return SemanticType::Unknown; }
     }
@@ -779,6 +1779,11 @@ fn runtime_value_type(value: &RuntimeValue) -> SemanticType {
 
 fn store_runtime_value(frame: &mut ExecutionFrame, value_id: Size, value: RuntimeValue) -> () {
     let value_type = runtime_value_type(&value);
+    frame.values.push(new RuntimeSlot { value_id: value_id, value: value, value_type: value_type });
+    return;
+}
+
+fn store_runtime_typed_value(frame: &mut ExecutionFrame, value_id: Size, value: RuntimeValue, value_type: SemanticType) -> () {
     frame.values.push(new RuntimeSlot { value_id: value_id, value: value, value_type: value_type });
     return;
 }
@@ -839,6 +1844,180 @@ fn runtime_value(frame: &ExecutionFrame, value_id: Size) -> Option<String> {
     }
 }
 
+fn runtime_text(frame: &ExecutionFrame, value_id: Size) -> Option<String> {
+    match runtime_slot_index(frame, value_id) {
+        Some(index) => {
+            let slot = frame.values.get_ref(index as i64);
+            match &slot.value_type {
+                SemanticType::Text => {
+                    let rendered = slot.value.render();
+                    if rendered.len() >= 2 && rendered.byte_at(0) == ASCII_DOUBLE_QUOTE && rendered.byte_at(rendered.len() - 1) == ASCII_DOUBLE_QUOTE {
+                        return Some(rendered.substring(1, rendered.len() - 2));
+                    }
+                    return Some(rendered);
+                },
+                _ => { return None; }
+            }
+        },
+        None => { return None; }
+    }
+}
+
+fn runtime_owned_value(frame: &ExecutionFrame, value_id: Size) -> Option<RuntimeValue> {
+    match runtime_slot_index(frame, value_id) {
+        Some(index) => {
+            let slot = frame.values.get_ref(index as i64);
+            return Some(copy_runtime_value(&slot.value));
+        },
+        None => { return None; }
+    }
+}
+
+fn copy_runtime_value(value: &RuntimeValue) -> RuntimeValue {
+    // Rendering first produces an owned String and avoids carrying a borrow
+    // from an enum match arm into a newly constructed runtime aggregate.
+    // The executor treats Literal values uniformly at observation points.
+    return RuntimeValue::Literal(value.render());
+}
+
+fn runtime_aggregate_value(frame: &ExecutionFrame, value_id: Size, element_index: Size) -> Option<RuntimeValue> {
+    match runtime_slot_index(frame, value_id) {
+        Some(index) => {
+            let slot = frame.values.get_ref(index as i64);
+            match &slot.value {
+                RuntimeValue::Aggregate(_, values) => {
+                    if element_index >= values.len() { return None; }
+                    return Some(copy_runtime_value(values.get_ref(element_index as i64)));
+                },
+                _ => { return None; }
+            }
+        },
+        None => { return None; }
+    }
+}
+
+fn runtime_aggregate_field(frame: &ExecutionFrame, value_id: Size, field_name: str) -> Option<RuntimeValue> {
+    match runtime_slot_index(frame, value_id) {
+        Some(index) => {
+            let slot = frame.values.get_ref(index as i64);
+            match &slot.value {
+                RuntimeValue::Aggregate(names, values) => {
+                    let mut field_index: i64 = 0;
+                    while field_index < names.len() as i64 {
+                        let name = names.get_ref(field_index);
+                        if std::text::string::equals_text(name.as_str(), field_name) {
+                            if field_index < values.len() as i64 { return Some(copy_runtime_value(values.get_ref(field_index))); }
+                            return None;
+                        }
+                        field_index += 1;
+                    }
+                    return None;
+                },
+                _ => { return None; }
+            }
+        },
+        None => { return None; }
+    }
+}
+
+fn runtime_field_index(bytecode: &BytecodeModule, frame: &ExecutionFrame, value_id: Size, field_name: str) -> Option<Size> {
+    match runtime_slot_index(frame, value_id) {
+        Some(index) => {
+            let slot = frame.values.get_ref(index as i64);
+            match bytecode_type_id(bytecode, &slot.value_type) {
+                Some(type_id) => {
+                    match bytecode_type_index(bytecode, type_id) {
+                        Some(type_index) => {
+                            let info = bytecode.types.get_ref(type_index as i64);
+                            let mut field_index: i64 = 0;
+                            while field_index < info.fields.len() as i64 {
+                                let field = info.fields.get_ref(field_index);
+                                let field_name_text = field.name.as_str();
+                                if std::text::string::equals_text(field_name_text, field_name) { let result = field_index as Size; return Some(result); }
+                                field_index += 1;
+                            }
+                            return None;
+                        },
+                        None => { return None; }
+                    }
+                },
+                None => { return None; }
+            }
+        },
+        None => { return None; }
+    }
+}
+
+fn runtime_type_info(frame: &ExecutionFrame, value_id: Size) -> Option<Size> {
+    match runtime_slot_index(frame, value_id) {
+        Some(index) => {
+            let slot = frame.values.get_ref(index as i64);
+            let rendered = slot.value.render();
+            return parse_type_info_id(&rendered);
+        },
+        None => { return None; }
+    }
+}
+
+fn runtime_field_info_list(frame: &ExecutionFrame, value_id: Size) -> Option<Size> {
+    match runtime_slot_index(frame, value_id) {
+        Some(index) => {
+            let slot = frame.values.get_ref(index as i64);
+            let rendered = slot.value.render();
+            return parse_field_info_list_id(&rendered);
+        },
+        None => { return None; }
+    }
+}
+
+fn runtime_method_info_list(frame: &ExecutionFrame, value_id: Size) -> Option<Size> {
+    match runtime_slot_index(frame, value_id) {
+        Some(index) => {
+            let slot = frame.values.get_ref(index as i64);
+            let rendered = slot.value.render();
+            return parse_method_info_list_id(&rendered);
+        },
+        None => { return None; }
+    }
+}
+
+fn runtime_function(frame: &ExecutionFrame, value_id: Size) -> Option<Size> {
+    match runtime_slot_index(frame, value_id) {
+        Some(index) => {
+            let slot = frame.values.get_ref(index as i64);
+            let rendered = slot.value.render();
+            if rendered.len() < 3 { return None; }
+            let prefix = rendered.substring(0, 3);
+            if !std::text::string::equals_text(prefix.as_str(), FUNCTION_VALUE_PREFIX) { return None; }
+            let digits = rendered.substring(3, rendered.len() - 3);
+            match parse_decimal_integer(&digits) { Some(id) => { if id >= 0 { return Some(id as Size); } return None; }, None => { return None; } }
+        },
+        None => { return None; }
+    }
+}
+
+fn non_negative_index(frame: &ExecutionFrame, value_id: Size) -> Option<Size> {
+    match runtime_integer(frame, value_id) {
+        Some(value) => { if value >= 0 { return Some(value as Size); } return None; },
+        None => { return None; }
+    }
+}
+
+fn runtime_value_type_id(bytecode: &BytecodeModule, frame: &ExecutionFrame, value_id: Size) -> Option<Size> {
+    match runtime_slot_index(frame, value_id) {
+        Some(index) => {
+            let slot = frame.values.get_ref(index as i64);
+            return bytecode_type_id(bytecode, &slot.value_type);
+        },
+        None => { return None; }
+    }
+}
+
+fn returned_runtime_value(frame: &ExecutionFrame, instruction: &BytecodeInstruction) -> Option<RuntimeValue> {
+    if instruction.operands.len() == 0 { return Some(RuntimeValue::Unit); }
+    return runtime_owned_value(frame, instruction.operands.get(0));
+}
+
 fn runtime_integer(frame: &ExecutionFrame, value_id: Size) -> Option<i64> {
     match runtime_slot_index(frame, value_id) {
         Some(index) => {
@@ -850,6 +2029,41 @@ fn runtime_integer(frame: &ExecutionFrame, value_id: Size) -> Option<i64> {
         }
         None => { return None; }
     }
+}
+
+fn runtime_float(frame: &ExecutionFrame, value_id: Size) -> Option<f64> {
+    match runtime_slot_index(frame, value_id) {
+        Some(index) => {
+            let slot = frame.values.get_ref(index as i64);
+            match &slot.value_type {
+                SemanticType::Float => {
+                    let rendered = slot.value.render();
+                    return parse_decimal_float(&rendered);
+                },
+                _ => { return None; }
+            }
+        },
+        None => { return None; }
+    }
+}
+
+fn runtime_value_is_float(frame: &ExecutionFrame, value_id: Size) -> bool {
+    match runtime_slot_index(frame, value_id) {
+        Some(index) => {
+            let slot = frame.values.get_ref(index as i64);
+            match &slot.value_type { SemanticType::Float => { return true; }, _ => { return false; } }
+        },
+        None => { return false; }
+    }
+}
+
+fn range_state_index(frame: &ExecutionFrame, instruction_index: Size) -> Option<Size> {
+    let mut index: i64 = 0;
+    while index < frame.ranges.len() as i64 {
+        if frame.ranges.get_ref(index).instruction_index == instruction_index { return Some(index as Size); }
+        index += 1;
+    }
+    return None;
 }
 
 fn runtime_boolean(frame: &ExecutionFrame, value_id: Size) -> Option<bool> {
@@ -886,7 +2100,7 @@ fn execution_error(errors: &mut Vec<String>, message: String) -> BytecodeExecuti
     return new BytecodeExecution { value: None, valid: false, errors: copy_errors(errors) };
 }
 
-fn execute_function(bytecode: &BytecodeModule, function_id: Size) -> BytecodeExecution {
+fn execute_function_with_context(bytecode: &BytecodeModule, function_id: Size, context: &mut ExecutionContext) -> BytecodeExecution {
     let entry = bytecode_function_entry(bytecode, function_id);
     match entry {
         None => {
@@ -894,13 +2108,35 @@ fn execute_function(bytecode: &BytecodeModule, function_id: Size) -> BytecodeExe
             return execution_error(&mut errors, format!("bytecode has no executable entry for function {}", function_id));
         },
         Some(instruction_pointer) => {
-            let mut frame = new ExecutionFrame { function_id: function_id, instruction_pointer: instruction_pointer, values: Vec::new::<RuntimeSlot>(), bindings: Vec::new::<RuntimeBinding>(), aliases: Vec::new::<RuntimeAlias>() };
+            let mut frame = new ExecutionFrame { function_id: function_id, instruction_pointer: instruction_pointer, return_result: None, values: Vec::new::<RuntimeSlot>(), bindings: Vec::new::<RuntimeBinding>(), aliases: Vec::new::<RuntimeAlias>(), ranges: Vec::new::<RangeState>() };
+            let mut call_stack = Vec::new::<ExecutionFrame>();
             let mut errors = Vec::new::<String>();
             while frame.instruction_pointer < bytecode.instructions.len() {
+                match context.instruction_limit {
+                    Some(limit) => {
+                        if context.executed_steps >= limit {
+                            let message = format!("{} execution exceeded its instruction budget of {} steps", context.mode.to_string(), limit);
+                            context.diagnostics.push(String::from(message.as_str()));
+                            return execution_error(&mut errors, message);
+                        }
+                    },
+                    None => {}
+                }
+                context.executed_steps += 1;
                 let instruction = bytecode.instructions.get_ref(frame.instruction_pointer as i64);
                 match instruction.op {
                     BytecodeOp::EnterFunction => { frame.instruction_pointer += 1; },
-                    BytecodeOp::LeaveFunction => { return new BytecodeExecution { value: Some(String::from("unit")), valid: true, errors: errors }; },
+                    BytecodeOp::LeaveFunction => {
+                        if call_stack.len() == 0 { return new BytecodeExecution { value: Some(String::from("unit")), valid: true, errors: errors }; }
+                        let destination = frame.return_result;
+                        let mut caller = call_stack.pop();
+                        match destination {
+                            Some(result_id) => { store_runtime_value(&mut caller, result_id, RuntimeValue::Unit); },
+                            None => {}
+                        }
+                        let _completed_frame = frame;
+                        frame = caller;
+                    },
                     BytecodeOp::Const => {
                         match instruction.constant {
                             Some(constant_id) => {
@@ -918,11 +2154,24 @@ fn execute_function(bytecode: &BytecodeModule, function_id: Size) -> BytecodeExe
                         }
                     },
                     BytecodeOp::Return => {
-                        if instruction.operands.len() == 0 { return new BytecodeExecution { value: Some(String::from("unit")), valid: true, errors: errors }; }
-                        let value_id = instruction.operands.get(0);
-                        match runtime_value(&frame, value_id) {
-                            Some(value) => { return new BytecodeExecution { value: Some(value), valid: true, errors: errors }; },
-                            None => { return execution_error(&mut errors, format!("bytecode return {} reads unavailable value {}", frame.instruction_pointer, value_id)); }
+                        match returned_runtime_value(&frame, instruction) {
+                            Some(returned) => {
+                                if call_stack.len() == 0 {
+                                    return new BytecodeExecution { value: Some(returned.render()), valid: true, errors: errors };
+                                }
+                                let destination = frame.return_result;
+                                let mut caller = call_stack.pop();
+                                match destination {
+                                    Some(result_id) => { store_runtime_value(&mut caller, result_id, returned); },
+                                    None => {}
+                                }
+                                let _completed_frame = frame;
+                                frame = caller;
+                            },
+                            None => {
+                                let value_id = instruction.operands.get(0);
+                                return execution_error(&mut errors, format!("bytecode return {} reads unavailable value {}", frame.instruction_pointer, value_id));
+                            }
                         }
                     },
                     BytecodeOp::Unary => {
@@ -931,12 +2180,22 @@ fn execute_function(bytecode: &BytecodeModule, function_id: Size) -> BytecodeExe
                             Some(result_id) => {
                                 let operand_id = instruction.operands.get(0);
                                 if std::text::string::equals_text(instruction.detail.as_str(), "neg") {
-                                    match runtime_integer(&frame, operand_id) {
-                                        Some(value) => { store_runtime_value(&mut frame, result_id, RuntimeValue::Integer(-value)); frame.instruction_pointer += 1; },
-                                        None => { return execution_error(&mut errors, format!("bytecode unary {} requires an i64 operand", frame.instruction_pointer)); }
+                                    if runtime_value_is_float(&frame, operand_id) {
+                                        match runtime_float(&frame, operand_id) {
+                                            Some(value) => { store_runtime_value(&mut frame, result_id, RuntimeValue::Float(-value)); frame.instruction_pointer += 1; },
+                                            None => { return execution_error(&mut errors, format!("bytecode unary {} requires a numeric operand", frame.instruction_pointer)); }
+                                        }
+                                    } else {
+                                        match runtime_integer(&frame, operand_id) {
+                                            Some(value) => { store_runtime_value(&mut frame, result_id, RuntimeValue::Integer(-value)); frame.instruction_pointer += 1; },
+                                            None => { return execution_error(&mut errors, format!("bytecode unary {} requires a numeric operand", frame.instruction_pointer)); }
+                                        }
                                     }
                                 } else if std::text::string::equals_text(instruction.detail.as_str(), "bitnot") {
-                                    return execution_error(&mut errors, format!("bytecode unary {} bitnot is not executable until integer bitwise operations are available", frame.instruction_pointer));
+                                    match runtime_integer(&frame, operand_id) {
+                                        Some(value) => { store_runtime_value(&mut frame, result_id, RuntimeValue::Integer(~value)); frame.instruction_pointer += 1; },
+                                        None => { return execution_error(&mut errors, format!("bytecode unary {} requires an i64 operand", frame.instruction_pointer)); }
+                                    }
                                 } else if std::text::string::equals_text(instruction.detail.as_str(), "not") {
                                     match runtime_boolean(&frame, operand_id) {
                                         Some(value) => { store_runtime_value(&mut frame, result_id, RuntimeValue::Boolean(!value)); frame.instruction_pointer += 1; },
@@ -967,6 +2226,30 @@ fn execute_function(bytecode: &BytecodeModule, function_id: Size) -> BytecodeExe
                                         },
                                         None => { return execution_error(&mut errors, format!("bytecode binary {} requires bool operands", frame.instruction_pointer)); }
                                     }
+                                } else if runtime_value_is_float(&frame, left_id) {
+                                    match runtime_float(&frame, left_id) {
+                                        Some(left) => {
+                                            match runtime_float(&frame, right_id) {
+                                                Some(right) => {
+                                                    if std::text::string::equals_text(instruction.detail.as_str(), "add") { store_runtime_value(&mut frame, result_id, RuntimeValue::Float(left + right)); }
+                                                    else if std::text::string::equals_text(instruction.detail.as_str(), "sub") { store_runtime_value(&mut frame, result_id, RuntimeValue::Float(left - right)); }
+                                                    else if std::text::string::equals_text(instruction.detail.as_str(), "mul") { store_runtime_value(&mut frame, result_id, RuntimeValue::Float(left * right)); }
+                                                    else if std::text::string::equals_text(instruction.detail.as_str(), "div") { if right == 0.0 { return execution_error(&mut errors, format!("bytecode binary {} divides by zero", frame.instruction_pointer)); } store_runtime_value(&mut frame, result_id, RuntimeValue::Float(left / right)); }
+                                                    else if std::text::string::equals_text(instruction.detail.as_str(), "rem") { if right == 0.0 { return execution_error(&mut errors, format!("bytecode binary {} divides by zero", frame.instruction_pointer)); } store_runtime_value(&mut frame, result_id, RuntimeValue::Float(left % right)); }
+                                                    else if std::text::string::equals_text(instruction.detail.as_str(), "eq") { store_runtime_value(&mut frame, result_id, RuntimeValue::Boolean(left == right)); }
+                                                    else if std::text::string::equals_text(instruction.detail.as_str(), "ne") { store_runtime_value(&mut frame, result_id, RuntimeValue::Boolean(left != right)); }
+                                                    else if std::text::string::equals_text(instruction.detail.as_str(), "lt") { store_runtime_value(&mut frame, result_id, RuntimeValue::Boolean(left < right)); }
+                                                    else if std::text::string::equals_text(instruction.detail.as_str(), "le") { store_runtime_value(&mut frame, result_id, RuntimeValue::Boolean(left <= right)); }
+                                                    else if std::text::string::equals_text(instruction.detail.as_str(), "gt") { store_runtime_value(&mut frame, result_id, RuntimeValue::Boolean(left > right)); }
+                                                    else if std::text::string::equals_text(instruction.detail.as_str(), "ge") { store_runtime_value(&mut frame, result_id, RuntimeValue::Boolean(left >= right)); }
+                                                    else { return execution_error(&mut errors, format!("bytecode binary {} has invalid float operator {}", frame.instruction_pointer, instruction.detail.as_str())); }
+                                                    frame.instruction_pointer += 1;
+                                                },
+                                                None => { return execution_error(&mut errors, format!("bytecode binary {} requires f64 operands", frame.instruction_pointer)); }
+                                            }
+                                        },
+                                        None => { return execution_error(&mut errors, format!("bytecode binary {} requires f64 operands", frame.instruction_pointer)); }
+                                    }
                                 } else {
                                     match runtime_integer(&frame, left_id) {
                                         Some(left) => {
@@ -983,6 +2266,11 @@ fn execute_function(bytecode: &BytecodeModule, function_id: Size) -> BytecodeExe
                                                     else if std::text::string::equals_text(instruction.detail.as_str(), "le") { store_runtime_value(&mut frame, result_id, RuntimeValue::Boolean(left <= right)); }
                                                     else if std::text::string::equals_text(instruction.detail.as_str(), "gt") { store_runtime_value(&mut frame, result_id, RuntimeValue::Boolean(left > right)); }
                                                     else if std::text::string::equals_text(instruction.detail.as_str(), "ge") { store_runtime_value(&mut frame, result_id, RuntimeValue::Boolean(left >= right)); }
+                                                    else if std::text::string::equals_text(instruction.detail.as_str(), "bitand") { store_runtime_value(&mut frame, result_id, RuntimeValue::Integer(left & right)); }
+                                                    else if std::text::string::equals_text(instruction.detail.as_str(), "bitor") { store_runtime_value(&mut frame, result_id, RuntimeValue::Integer(left | right)); }
+                                                    else if std::text::string::equals_text(instruction.detail.as_str(), "bitxor") { store_runtime_value(&mut frame, result_id, RuntimeValue::Integer(left ^ right)); }
+                                                    else if std::text::string::equals_text(instruction.detail.as_str(), "shl") { store_runtime_value(&mut frame, result_id, RuntimeValue::Integer(left << right)); }
+                                                    else if std::text::string::equals_text(instruction.detail.as_str(), "shr") { store_runtime_value(&mut frame, result_id, RuntimeValue::Integer(left >> right)); }
                                                     else { return execution_error(&mut errors, format!("bytecode binary {} has unknown operator {}", frame.instruction_pointer, instruction.detail.as_str())); }
                                                     frame.instruction_pointer += 1;
                                                 },
@@ -1015,7 +2303,12 @@ fn execute_function(bytecode: &BytecodeModule, function_id: Size) -> BytecodeExe
                                             None => { return execution_error(&mut errors, format!("bytecode load {} resolves {} to unavailable value {}", frame.instruction_pointer, instruction.detail.as_str(), source_id)); }
                                         }
                                     },
-                                    None => { return execution_error(&mut errors, format!("bytecode load {} reads unbound local {}", frame.instruction_pointer, instruction.detail.as_str())); }
+                                    None => {
+                                        match bytecode_function_id(bytecode, instruction.detail.as_str()) {
+                                            Some(function_id) => { store_runtime_value(&mut frame, result_id, RuntimeValue::Function(function_id)); frame.instruction_pointer += 1; },
+                                            None => { return execution_error(&mut errors, format!("bytecode load {} reads unbound local {}", frame.instruction_pointer, instruction.detail.as_str())); }
+                                        }
+                                    }
                                 }
                             },
                             None => { return execution_error(&mut errors, format!("bytecode load {} does not produce a value", frame.instruction_pointer)); }
@@ -1029,6 +2322,570 @@ fn execute_function(bytecode: &BytecodeModule, function_id: Size) -> BytecodeExe
                             None => { return execution_error(&mut errors, format!("bytecode store {} reads unavailable value {}", frame.instruction_pointer, source_id)); }
                         }
                     },
+                    BytecodeOp::Aggregate => {
+                        match instruction.result {
+                            Some(result_id) => {
+                                let mut values = Vec::new::<RuntimeValue>();
+                                let mut operand_index: i64 = 0;
+                                while operand_index < instruction.operands.len() as i64 {
+                                    let operand_id = instruction.operands.get(operand_index);
+                                    match runtime_owned_value(&frame, operand_id) {
+                                        Some(value) => { values.push(value); },
+                                        None => { return execution_error(&mut errors, format!("bytecode aggregate {} reads unavailable value {}", frame.instruction_pointer, operand_id)); }
+                                    }
+                                    operand_index += 1;
+                                }
+                                store_runtime_typed_value(&mut frame, result_id, RuntimeValue::Aggregate(copy_strings(&instruction.member_names), values), instruction.value_type.duplicate());
+                                frame.instruction_pointer += 1;
+                            },
+                            None => { return execution_error(&mut errors, format!("bytecode aggregate {} does not produce a value", frame.instruction_pointer)); }
+                        }
+                    },
+                    BytecodeOp::IndexLoad => {
+                        if instruction.operands.len() != 2 { return execution_error(&mut errors, format!("bytecode index_load {} requires aggregate and index", frame.instruction_pointer)); }
+                        let aggregate_id = instruction.operands.get(0);
+                        let index_id = instruction.operands.get(1);
+                        match non_negative_index(&frame, index_id) {
+                            Some(element_index) => {
+                                match runtime_aggregate_value(&frame, aggregate_id, element_index) {
+                                    Some(value) => {
+                                        match instruction.result {
+                                            Some(result_id) => { store_runtime_value(&mut frame, result_id, value); frame.instruction_pointer += 1; },
+                                            None => { return execution_error(&mut errors, format!("bytecode index_load {} does not produce a value", frame.instruction_pointer)); }
+                                        }
+                                    },
+                                    None => { return execution_error(&mut errors, format!("bytecode index_load {} index {} is unavailable", frame.instruction_pointer, element_index)); }
+                                }
+                            },
+                            None => { return execution_error(&mut errors, format!("bytecode index_load {} requires a non-negative integer index", frame.instruction_pointer)); }
+                        }
+                    },
+                    BytecodeOp::FieldLoad => {
+                        if instruction.operands.len() != 1 { return execution_error(&mut errors, format!("bytecode field_load {} requires one receiver", frame.instruction_pointer)); }
+                        let receiver_id = instruction.operands.get(0);
+                        match runtime_aggregate_field(&frame, receiver_id, instruction.detail.as_str()) {
+                            Some(value) => {
+                                match instruction.result {
+                                    Some(result_id) => { store_runtime_value(&mut frame, result_id, value); frame.instruction_pointer += 1; },
+                                    None => { return execution_error(&mut errors, format!("bytecode field_load {} does not produce a value", frame.instruction_pointer)); }
+                                }
+                            },
+                            None => { return execution_error(&mut errors, format!("bytecode field_load {} cannot resolve field {}", frame.instruction_pointer, instruction.detail.as_str())); }
+                        }
+                    },
+                    BytecodeOp::Cast => {
+                        if instruction.operands.len() != 1 { return execution_error(&mut errors, format!("bytecode cast {} requires one operand", frame.instruction_pointer)); }
+                        let operand_id = instruction.operands.get(0);
+                        match instruction.result {
+                            Some(result_id) => {
+                                match &instruction.value_type {
+                                    SemanticType::Integer => {
+                                        if runtime_value_is_float(&frame, operand_id) {
+                                            match runtime_float(&frame, operand_id) { Some(value) => { store_runtime_value(&mut frame, result_id, RuntimeValue::Integer(value as i64)); frame.instruction_pointer += 1; }, None => { return execution_error(&mut errors, format!("bytecode cast {} cannot read f64 operand", frame.instruction_pointer)); } }
+                                        } else {
+                                            match runtime_integer(&frame, operand_id) { Some(value) => { store_runtime_value(&mut frame, result_id, RuntimeValue::Integer(value)); frame.instruction_pointer += 1; }, None => { return execution_error(&mut errors, format!("bytecode cast {} cannot convert operand to i64", frame.instruction_pointer)); } }
+                                        }
+                                    },
+                                    SemanticType::Float => {
+                                        if runtime_value_is_float(&frame, operand_id) {
+                                            match runtime_float(&frame, operand_id) { Some(value) => { store_runtime_value(&mut frame, result_id, RuntimeValue::Float(value)); frame.instruction_pointer += 1; }, None => { return execution_error(&mut errors, format!("bytecode cast {} cannot read f64 operand", frame.instruction_pointer)); } }
+                                        } else {
+                                            match runtime_integer(&frame, operand_id) { Some(value) => { store_runtime_value(&mut frame, result_id, RuntimeValue::Float(value as f64)); frame.instruction_pointer += 1; }, None => { return execution_error(&mut errors, format!("bytecode cast {} cannot convert operand to f64", frame.instruction_pointer)); } }
+                                        }
+                                    },
+                                    _ => {
+                                        match runtime_owned_value(&frame, operand_id) { Some(value) => { store_runtime_value(&mut frame, result_id, value); frame.instruction_pointer += 1; }, None => { return execution_error(&mut errors, format!("bytecode cast {} reads unavailable operand", frame.instruction_pointer)); } }
+                                    }
+                                }
+                            },
+                            None => { return execution_error(&mut errors, format!("bytecode cast {} does not produce a value", frame.instruction_pointer)); }
+                        }
+                    },
+                    BytecodeOp::BeginBlock => { frame.instruction_pointer += 1; },
+                    BytecodeOp::EndBlock => { frame.instruction_pointer += 1; },
+                    BytecodeOp::LoopStart => {
+                        if instruction.operands.len() == 0 {
+                            frame.instruction_pointer += 1;
+                        } else if instruction.operands.len() == 2 {
+                            match range_state_index(&frame, frame.instruction_pointer) {
+                                Some(state_index) => {
+                                    let current = frame.ranges.get_ref(state_index as i64).current;
+                                    let end = frame.ranges.get_ref(state_index as i64).end;
+                                    if current >= end {
+                                        match instruction.target { Some(target) => { frame.instruction_pointer = target; }, None => { return execution_error(&mut errors, format!("range loop {} has no exit target", frame.instruction_pointer)); } }
+                                    } else {
+                                        let value_id = bytecode.instructions.len() + frame.instruction_pointer;
+                                        store_runtime_value(&mut frame, value_id, RuntimeValue::Integer(current));
+                                        bind_runtime_name(&mut frame, instruction.detail.as_str(), value_id);
+                                        let state = frame.ranges.get_mut(state_index as i64);
+                                        state.current = current + 1;
+                                        frame.instruction_pointer += 1;
+                                    }
+                                },
+                                None => {
+                                    let start_id = instruction.operands.get(0);
+                                    let end_id = instruction.operands.get(1);
+                                    match runtime_integer(&frame, start_id) {
+                                        Some(start) => { match runtime_integer(&frame, end_id) {
+                                            Some(end) => { frame.ranges.push(new RangeState { instruction_index: frame.instruction_pointer, current: start, end: end }); },
+                                            None => { return execution_error(&mut errors, format!("range loop {} requires an integer end", frame.instruction_pointer)); }
+                                        } },
+                                        None => { return execution_error(&mut errors, format!("range loop {} requires an integer start", frame.instruction_pointer)); }
+                                    }
+                                }
+                            }
+                        } else {
+                            return execution_error(&mut errors, format!("iterator loop {} requires canonical Iterator lowering before execution", frame.instruction_pointer));
+                        }
+                    },
+                    BytecodeOp::BranchIf => {
+                        if instruction.operands.len() != 1 { return execution_error(&mut errors, format!("bytecode branch {} requires exactly one condition", frame.instruction_pointer)); }
+                        let condition_id = instruction.operands.get(0);
+                        match runtime_boolean(&frame, condition_id) {
+                            Some(condition) => {
+                                let destination = if condition { instruction.true_target } else { instruction.target };
+                                match destination {
+                                    Some(target) => { frame.instruction_pointer = target; },
+                                    None => { return execution_error(&mut errors, format!("bytecode branch {} has no destination for condition {}", frame.instruction_pointer, condition)); }
+                                }
+                            },
+                            None => { return execution_error(&mut errors, format!("bytecode branch {} requires a bool condition", frame.instruction_pointer)); }
+                        }
+                    },
+                    BytecodeOp::Jump => {
+                        match instruction.target {
+                            Some(target) => { frame.instruction_pointer = target; },
+                            None => { return execution_error(&mut errors, format!("bytecode jump {} has no destination", frame.instruction_pointer)); }
+                        }
+                    },
+                    BytecodeOp::Break => {
+                        match instruction.target {
+                            Some(target) => { frame.instruction_pointer = target; },
+                            None => { return execution_error(&mut errors, format!("bytecode break {} has no destination", frame.instruction_pointer)); }
+                        }
+                    },
+                    BytecodeOp::Continue => {
+                        match instruction.target {
+                            Some(target) => { frame.instruction_pointer = target; },
+                            None => { return execution_error(&mut errors, format!("bytecode continue {} has no destination", frame.instruction_pointer)); }
+                        }
+                    },
+                    BytecodeOp::Discard => {
+                        if instruction.operands.len() != 1 { return execution_error(&mut errors, format!("bytecode discard {} has invalid arity", frame.instruction_pointer)); }
+                        let value_id = instruction.operands.get(0);
+                        match runtime_slot_index(&frame, value_id) {
+                            Some(_) => { frame.instruction_pointer += 1; },
+                            None => { return execution_error(&mut errors, format!("bytecode discard {} reads unavailable value {}", frame.instruction_pointer, value_id)); }
+                        }
+                    },
+                    BytecodeOp::CallIndirect => {
+                        if instruction.operands.len() == 0 { return execution_error(&mut errors, format!("bytecode call_indirect {} requires a function value", frame.instruction_pointer)); }
+                        let function_value_id = instruction.operands.get(0);
+                        match runtime_function(&frame, function_value_id) {
+                            Some(callee) => {
+                                match bytecode_function_index(bytecode, callee) {
+                                    Some(function_index) => {
+                                        let function = bytecode.functions.get_ref(function_index as i64);
+                                        let argument_count = instruction.operands.len() - 1;
+                                        if argument_count != function.parameter_names.len() { return execution_error(&mut errors, format!("indirect call to function {} requires {} arguments but has {}", callee, function.parameter_names.len(), argument_count)); }
+                                        match function.entry {
+                                            Some(entry) => {
+                                                let mut callee_frame = new ExecutionFrame { function_id: callee, instruction_pointer: entry, return_result: instruction.result, values: Vec::new::<RuntimeSlot>(), bindings: Vec::new::<RuntimeBinding>(), aliases: Vec::new::<RuntimeAlias>(), ranges: Vec::new::<RangeState>() };
+                                                let mut argument_index: i64 = 0;
+                                                while argument_index < argument_count as i64 {
+                                                    let operand_id = instruction.operands.get(argument_index + 1);
+                                                    match runtime_owned_value(&frame, operand_id) {
+                                                        Some(value) => {
+                                                            let parameter_value_id = bytecode.instructions.len() + argument_index as Size;
+                                                            let parameter_name: &String = function.parameter_names.get_ref(argument_index);
+                                                            store_runtime_value(&mut callee_frame, parameter_value_id, value);
+                                                            bind_runtime_name(&mut callee_frame, parameter_name.as_str(), parameter_value_id);
+                                                        },
+                                                        None => { return execution_error(&mut errors, format!("indirect call to function {} reads unavailable argument {}", callee, operand_id)); }
+                                                    }
+                                                    argument_index += 1;
+                                                }
+                                                frame.instruction_pointer += 1;
+                                                let caller_frame = frame;
+                                                call_stack.push(caller_frame);
+                                                frame = callee_frame;
+                                            },
+                                            None => { return execution_error(&mut errors, format!("indirect call target {} has no executable entry", callee)); }
+                                        }
+                                    },
+                                    None => { return execution_error(&mut errors, format!("indirect call target {} is not present in the bytecode module", callee)); }
+                                }
+                            },
+                            None => { return execution_error(&mut errors, format!("bytecode call_indirect {} requires a function value", frame.instruction_pointer)); }
+                        }
+                    },
+                    BytecodeOp::Call => {
+                        match instruction.intrinsic {
+                            Some(intrinsic_id) => {
+                                match bytecode_intrinsic_index(bytecode, intrinsic_id) {
+                                    Some(intrinsic_index) => {
+                                        let intrinsic = bytecode.intrinsics.get_ref(intrinsic_index as i64);
+                                        if !context.is_comptime() {
+                                            let message = format!("intrinsic {} is only available during comptime execution", intrinsic.name.as_str());
+                                            context.diagnostics.push(String::from(message.as_str()));
+                                            return execution_error(&mut errors, message);
+                                        }
+                                        match &intrinsic.kind {
+                                            IntrinsicKind::ComptimePrint => {
+                                                if instruction.operands.len() != 1 { return execution_error(&mut errors, format!("intrinsic {} requires exactly one argument", intrinsic.name.as_str())); }
+                                                let value_id = instruction.operands.get(0);
+                                                match runtime_value(&frame, value_id) {
+                                                    Some(value) => {
+                                                        context.builder.print(value);
+                                                        match instruction.result {
+                                                            Some(result_id) => { store_runtime_value(&mut frame, result_id, RuntimeValue::Unit); },
+                                                            None => {}
+                                                        }
+                                                        frame.instruction_pointer += 1;
+                                                    },
+                                                    None => { return execution_error(&mut errors, format!("intrinsic {} reads unavailable value {}", intrinsic.name.as_str(), value_id)); }
+                                                }
+                                            },
+                                            IntrinsicKind::ComptimeEmit => {
+                                                if instruction.operands.len() != 1 { return execution_error(&mut errors, format!("intrinsic {} requires exactly one generated function name", intrinsic.name.as_str())); }
+                                                if context.builder.items.len() >= DEFAULT_COMPTIME_GENERATED_ITEM_LIMIT {
+                                                    return execution_error(&mut errors, format!("intrinsic {} exceeded the generated item limit of {}", intrinsic.name.as_str(), DEFAULT_COMPTIME_GENERATED_ITEM_LIMIT));
+                                                }
+                                                let value_id = instruction.operands.get(0);
+                                                match runtime_text(&frame, value_id) {
+                                                    Some(name) => {
+                                                        if name.len() == 0 { return execution_error(&mut errors, format!("intrinsic {} requires a non-empty generated function name", intrinsic.name.as_str())); }
+                                                        match bytecode_function_id(bytecode, name.as_str()) {
+                                                            Some(_) => { return execution_error(&mut errors, format!("intrinsic {} cannot generate duplicate function {}", intrinsic.name.as_str(), name.as_str())); },
+                                                            None => {}
+                                                        }
+                                                        if context.builder.has_name(name.as_str()) {
+                                                            return execution_error(&mut errors, format!("intrinsic {} cannot generate duplicate item {}", intrinsic.name.as_str(), name.as_str()));
+                                                        }
+                                                        let source_span = new Span { start_offset: context.active_source_span.start_offset, end_offset: context.active_source_span.end_offset, start_line: context.active_source_span.start_line, start_column: context.active_source_span.start_column, end_line: context.active_source_span.end_line, end_column: context.active_source_span.end_column };
+                                                        context.builder.register(GeneratedItemKind::Function, name, context.active_annotation, context.active_target, source_span, context.expansion_depth);
+                                                        match instruction.result {
+                                                            Some(result_id) => { store_runtime_value(&mut frame, result_id, RuntimeValue::Unit); },
+                                                            None => {}
+                                                        }
+                                                        frame.instruction_pointer += 1;
+                                                    },
+                                                    None => { return execution_error(&mut errors, format!("intrinsic {} requires a String argument", intrinsic.name.as_str())); }
+                                                }
+                                            },
+                                            IntrinsicKind::TypeInfo => {
+                                                if instruction.operands.len() != 1 { return execution_error(&mut errors, format!("intrinsic {} requires exactly one argument", intrinsic.name.as_str())); }
+                                                match instruction.result {
+                                                    Some(result_id) => {
+                                                        let value_id = instruction.operands.get(0);
+                                                        match runtime_value_type_id(bytecode, &frame, value_id) {
+                                                            Some(type_id) => {
+                                                                store_runtime_value(&mut frame, result_id, RuntimeValue::TypeInfo(type_id));
+                                                                frame.instruction_pointer += 1;
+                                                            },
+                                                            None => { return execution_error(&mut errors, format!("intrinsic {} reads unavailable value {}", intrinsic.name.as_str(), value_id)); }
+                                                        }
+                                                    },
+                                                    None => { return execution_error(&mut errors, format!("intrinsic {} must produce TypeInfo", intrinsic.name.as_str())); }
+                                                }
+                                            },
+                                            IntrinsicKind::TypeByName => {
+                                                if instruction.operands.len() != 1 { return execution_error(&mut errors, format!("intrinsic {} requires exactly one canonical type name", intrinsic.name.as_str())); }
+                                                let name_value = instruction.operands.get(0);
+                                                match runtime_text(&frame, name_value) {
+                                                    Some(name) => {
+                                                        let mut type_index: i64 = 0;
+                                                        while type_index < bytecode.types.len() as i64 {
+                                                            let info = bytecode.types.get_ref(type_index);
+                                                            if std::text::string::equals_text(info.name.as_str(), name.as_str()) { break; }
+                                                            type_index += 1;
+                                                        }
+                                                        if type_index >= bytecode.types.len() as i64 { return execution_error(&mut errors, format!("intrinsic {} cannot resolve type {}", intrinsic.name.as_str(), name.as_str())); }
+                                                        let type_id = bytecode.types.get_ref(type_index).id;
+                                                        match instruction.result {
+                                                            Some(result_id) => { store_runtime_value(&mut frame, result_id, RuntimeValue::TypeInfo(type_id)); frame.instruction_pointer += 1; },
+                                                            None => { return execution_error(&mut errors, format!("intrinsic {} must produce TypeInfo", intrinsic.name.as_str())); }
+                                                        }
+                                                    },
+                                                    None => { return execution_error(&mut errors, format!("intrinsic {} requires a String argument", intrinsic.name.as_str())); }
+                                                }
+                                            },
+                                            IntrinsicKind::TypeName => {
+                                                if instruction.operands.len() != 1 { return execution_error(&mut errors, format!("intrinsic {} requires exactly one TypeInfo argument", intrinsic.name.as_str())); }
+                                                match instruction.result {
+                                                    Some(result_id) => {
+                                                        let value_id = instruction.operands.get(0);
+                                                        match runtime_type_info(&frame, value_id) {
+                                                            Some(type_id) => {
+                                                                match bytecode_type_index(bytecode, type_id) {
+                                                                    Some(type_index) => {
+                                                                        let info = bytecode.types.get_ref(type_index as i64);
+                                                                        let type_name = String::from(info.name.as_str());
+                                                                        store_runtime_value(&mut frame, result_id, RuntimeValue::Text(type_name));
+                                                                        frame.instruction_pointer += 1;
+                                                                    },
+                                                                    None => { return execution_error(&mut errors, format!("intrinsic {} received unknown TypeInfo {}", intrinsic.name.as_str(), type_id)); }
+                                                                }
+                                                            },
+                                                            None => { return execution_error(&mut errors, format!("intrinsic {} requires a TypeInfo value", intrinsic.name.as_str())); }
+                                                        }
+                                                    },
+                                                    None => { return execution_error(&mut errors, format!("intrinsic {} must produce String", intrinsic.name.as_str())); }
+                                                }
+                                            },
+                                            IntrinsicKind::TypeFields => {
+                                                if instruction.operands.len() != 1 { return execution_error(&mut errors, format!("intrinsic {} requires exactly one TypeInfo argument", intrinsic.name.as_str())); }
+                                                match instruction.result {
+                                                    Some(result_id) => {
+                                                        let value_id = instruction.operands.get(0);
+                                                        match runtime_type_info(&frame, value_id) {
+                                                            Some(type_id) => {
+                                                                match bytecode_type_index(bytecode, type_id) {
+                                                                    Some(_) => { store_runtime_value(&mut frame, result_id, RuntimeValue::FieldInfoList(type_id)); frame.instruction_pointer += 1; },
+                                                                    None => { return execution_error(&mut errors, format!("intrinsic {} received unknown TypeInfo {}", intrinsic.name.as_str(), type_id)); }
+                                                                }
+                                                            },
+                                                            None => { return execution_error(&mut errors, format!("intrinsic {} requires a TypeInfo value", intrinsic.name.as_str())); }
+                                                        }
+                                                    },
+                                                    None => { return execution_error(&mut errors, format!("intrinsic {} must produce FieldInfoList", intrinsic.name.as_str())); }
+                                                }
+                                            },
+                                            IntrinsicKind::TypeMethods => {
+                                                if instruction.operands.len() != 1 { return execution_error(&mut errors, format!("intrinsic {} requires exactly one TypeInfo argument", intrinsic.name.as_str())); }
+                                                match instruction.result {
+                                                    Some(result_id) => {
+                                                        let value_id = instruction.operands.get(0);
+                                                        match runtime_type_info(&frame, value_id) {
+                                                            Some(type_id) => {
+                                                                match bytecode_type_index(bytecode, type_id) {
+                                                                    Some(_) => { store_runtime_value(&mut frame, result_id, RuntimeValue::MethodInfoList(type_id)); frame.instruction_pointer += 1; },
+                                                                    None => { return execution_error(&mut errors, format!("intrinsic {} received unknown TypeInfo {}", intrinsic.name.as_str(), type_id)); }
+                                                                }
+                                                            },
+                                                            None => { return execution_error(&mut errors, format!("intrinsic {} requires a TypeInfo value", intrinsic.name.as_str())); }
+                                                        }
+                                                    },
+                                                    None => { return execution_error(&mut errors, format!("intrinsic {} must produce MethodInfoList", intrinsic.name.as_str())); }
+                                                }
+                                            },
+                                            IntrinsicKind::FieldCount => {
+                                                if instruction.operands.len() != 1 { return execution_error(&mut errors, format!("intrinsic {} requires one FieldInfoList", intrinsic.name.as_str())); }
+                                                let list_id = instruction.operands.get(0);
+                                                match runtime_field_info_list(&frame, list_id) {
+                                                    Some(type_id) => {
+                                                        match bytecode_type_index(bytecode, type_id) {
+                                                            Some(type_index) => {
+                                                                let byte_code_at =  bytecode.types.get_ref(type_index as i64);
+                                                                let count = byte_code_at.fields.len() as i64;
+                                                                match instruction.result { Some(result_id) => { store_runtime_value(&mut frame, result_id, RuntimeValue::Integer(count)); frame.instruction_pointer += 1; }, None => { return execution_error(&mut errors, format!("intrinsic {} must produce i64", intrinsic.name.as_str())); } }
+                                                            },
+                                                            None => { return execution_error(&mut errors, format!("intrinsic {} received an unknown field list", intrinsic.name.as_str())); }
+                                                        }
+                                                    },
+                                                    None => { return execution_error(&mut errors, format!("intrinsic {} requires a FieldInfoList", intrinsic.name.as_str())); }
+                                                }
+                                            },
+                                            IntrinsicKind::FieldName => {
+                                                if instruction.operands.len() != 2 { return execution_error(&mut errors, format!("intrinsic {} requires FieldInfoList and index", intrinsic.name.as_str())); }
+                                                let list_value = instruction.operands.get(0);
+                                                let index_value = instruction.operands.get(1);
+                                                match runtime_field_info_list(&frame, list_value) {
+                                                    Some(type_id) => { match non_negative_index(&frame, index_value) {
+                                                        Some(field_index) => { match bytecode_type_index(bytecode, type_id) {
+                                                            Some(type_index) => {
+                                                                let info = bytecode.types.get_ref(type_index as i64);
+                                                                if field_index >= info.fields.len() { return execution_error(&mut errors, format!("intrinsic {} field index {} is out of bounds", intrinsic.name.as_str(), field_index)); }
+                                                                let field = info.fields.get_ref(field_index as i64);
+                                                                match instruction.result { Some(result_id) => { store_runtime_value(&mut frame, result_id, RuntimeValue::Text(String::from(field.name.as_str()))); frame.instruction_pointer += 1; }, None => { return execution_error(&mut errors, format!("intrinsic {} must produce String", intrinsic.name.as_str())); } }
+                                                            },
+                                                            None => { return execution_error(&mut errors, format!("intrinsic {} received an unknown field list", intrinsic.name.as_str())); }
+                                                        } },
+                                                        None => { return execution_error(&mut errors, format!("intrinsic {} requires a non-negative field index", intrinsic.name.as_str())); }
+                                                    } },
+                                                    None => { return execution_error(&mut errors, format!("intrinsic {} requires a FieldInfoList", intrinsic.name.as_str())); }
+                                                }
+                                            },
+                                            IntrinsicKind::FieldType => {
+                                                if instruction.operands.len() != 2 { return execution_error(&mut errors, format!("intrinsic {} requires FieldInfoList and index", intrinsic.name.as_str())); }
+                                                let list_value = instruction.operands.get(0);
+                                                let index_value = instruction.operands.get(1);
+                                                match runtime_field_info_list(&frame, list_value) {
+                                                    Some(type_id) => { match non_negative_index(&frame, index_value) {
+                                                        Some(field_index) => { match bytecode_type_index(bytecode, type_id) {
+                                                            Some(type_index) => {
+                                                                let info = bytecode.types.get_ref(type_index as i64);
+                                                                if field_index >= info.fields.len() { return execution_error(&mut errors, format!("intrinsic {} field index {} is out of bounds", intrinsic.name.as_str(), field_index)); }
+                                                                let field = info.fields.get_ref(field_index as i64);
+                                                                match bytecode_type_id(bytecode, &field.ty) {
+                                                                    Some(field_type_id) => { match instruction.result { Some(result_id) => { store_runtime_value(&mut frame, result_id, RuntimeValue::TypeInfo(field_type_id)); frame.instruction_pointer += 1; }, None => { return execution_error(&mut errors, format!("intrinsic {} must produce TypeInfo", intrinsic.name.as_str())); } } },
+                                                                    None => { return execution_error(&mut errors, format!("intrinsic {} field type is missing from metadata", intrinsic.name.as_str())); }
+                                                                }
+                                                            },
+                                                            None => { return execution_error(&mut errors, format!("intrinsic {} received an unknown field list", intrinsic.name.as_str())); }
+                                                        } },
+                                                        None => { return execution_error(&mut errors, format!("intrinsic {} requires a non-negative field index", intrinsic.name.as_str())); }
+                                                    } },
+                                                    None => { return execution_error(&mut errors, format!("intrinsic {} requires a FieldInfoList", intrinsic.name.as_str())); }
+                                                }
+                                            },
+                                            IntrinsicKind::MethodCount => {
+                                                if instruction.operands.len() != 1 { return execution_error(&mut errors, format!("intrinsic {} requires one MethodInfoList", intrinsic.name.as_str())); }
+                                                let list_id = instruction.operands.get(0);
+                                                match runtime_method_info_list(&frame, list_id) {
+                                                    Some(type_id) => { match bytecode_type_index(bytecode, type_id) {
+                                                        Some(type_index) => {
+                                                            let count = bytecode.types.get_ref(type_index as i64).method_count as i64;
+                                                            match instruction.result { Some(result_id) => { store_runtime_value(&mut frame, result_id, RuntimeValue::Integer(count)); frame.instruction_pointer += 1; }, None => { return execution_error(&mut errors, format!("intrinsic {} must produce i64", intrinsic.name.as_str())); } }
+                                                        },
+                                                        None => { return execution_error(&mut errors, format!("intrinsic {} received an unknown method list", intrinsic.name.as_str())); }
+                                                    } },
+                                                    None => { return execution_error(&mut errors, format!("intrinsic {} requires a MethodInfoList", intrinsic.name.as_str())); }
+                                                }
+                                            },
+                                            IntrinsicKind::MethodName => {
+                                                if instruction.operands.len() != 2 { return execution_error(&mut errors, format!("intrinsic {} requires MethodInfoList and index", intrinsic.name.as_str())); }
+                                                let list_value = instruction.operands.get(0);
+                                                let index_value = instruction.operands.get(1);
+                                                match runtime_method_info_list(&frame, list_value) {
+                                                    Some(type_id) => { match non_negative_index(&frame, index_value) {
+                                                        Some(method_index) => { match bytecode_type_index(bytecode, type_id) {
+                                                            Some(type_index) => {
+                                                                let info = bytecode.types.get_ref(type_index as i64);
+                                                                if method_index >= info.method_count { return execution_error(&mut errors, format!("intrinsic {} method index {} is out of bounds", intrinsic.name.as_str(), method_index)); }
+                                                                let method = info.method_infos.get_ref(method_index as i64);
+                                                                match instruction.result { Some(result_id) => { store_runtime_value(&mut frame, result_id, RuntimeValue::Text(String::from(method.name.as_str()))); frame.instruction_pointer += 1; }, None => { return execution_error(&mut errors, format!("intrinsic {} must produce String", intrinsic.name.as_str())); } }
+                                                            },
+                                                            None => { return execution_error(&mut errors, format!("intrinsic {} received an unknown method list", intrinsic.name.as_str())); }
+                                                        } },
+                                                        None => { return execution_error(&mut errors, format!("intrinsic {} requires a non-negative method index", intrinsic.name.as_str())); }
+                                                    } },
+                                                    None => { return execution_error(&mut errors, format!("intrinsic {} requires a MethodInfoList", intrinsic.name.as_str())); }
+                                                }
+                                            },
+                                            IntrinsicKind::MethodReturnType => {
+                                                if instruction.operands.len() != 2 { return execution_error(&mut errors, format!("intrinsic {} requires MethodInfoList and index", intrinsic.name.as_str())); }
+                                                let list_value = instruction.operands.get(0);
+                                                let index_value = instruction.operands.get(1);
+                                                match runtime_method_info_list(&frame, list_value) {
+                                                    Some(type_id) => { match non_negative_index(&frame, index_value) {
+                                                        Some(method_index) => { match bytecode_type_index(bytecode, type_id) {
+                                                            Some(type_index) => {
+                                                                let info = bytecode.types.get_ref(type_index as i64);
+                                                                if method_index >= info.method_count { return execution_error(&mut errors, format!("intrinsic {} method index {} is out of bounds", intrinsic.name.as_str(), method_index)); }
+                                                                let method = info.method_infos.get_ref(method_index as i64);
+                                                                match bytecode_type_id(bytecode, &method.return_type) {
+                                                                    Some(return_type_id) => { match instruction.result { Some(result_id) => { store_runtime_value(&mut frame, result_id, RuntimeValue::TypeInfo(return_type_id)); frame.instruction_pointer += 1; }, None => { return execution_error(&mut errors, format!("intrinsic {} must produce TypeInfo", intrinsic.name.as_str())); } } },
+                                                                    None => { return execution_error(&mut errors, format!("intrinsic {} return type is missing from metadata", intrinsic.name.as_str())); }
+                                                                }
+                                                            },
+                                                            None => { return execution_error(&mut errors, format!("intrinsic {} received an unknown method list", intrinsic.name.as_str())); }
+                                                        } },
+                                                        None => { return execution_error(&mut errors, format!("intrinsic {} requires a non-negative method index", intrinsic.name.as_str())); }
+                                                    } },
+                                                    None => { return execution_error(&mut errors, format!("intrinsic {} requires a MethodInfoList", intrinsic.name.as_str())); }
+                                                }
+                                            },
+                                            IntrinsicKind::MethodParameterCount => {
+                                                if instruction.operands.len() != 2 { return execution_error(&mut errors, format!("intrinsic {} requires MethodInfoList and index", intrinsic.name.as_str())); }
+                                                let list_value = instruction.operands.get(0);
+                                                let index_value = instruction.operands.get(1);
+                                                match runtime_method_info_list(&frame, list_value) {
+                                                    Some(type_id) => { match non_negative_index(&frame, index_value) {
+                                                        Some(method_index) => { match bytecode_type_index(bytecode, type_id) {
+                                                            Some(type_index) => {
+                                                                let info = bytecode.types.get_ref(type_index as i64);
+                                                                if method_index >= info.method_count { return execution_error(&mut errors, format!("intrinsic {} method index {} is out of bounds", intrinsic.name.as_str(), method_index)); }
+                                                                let type_method = info.method_infos.get_ref(method_index as i64);
+                                                                let count = type_method.parameter_types.len() as i64;
+                                                                match instruction.result { Some(result_id) => { store_runtime_value(&mut frame, result_id, RuntimeValue::Integer(count)); frame.instruction_pointer += 1; }, None => { return execution_error(&mut errors, format!("intrinsic {} must produce i64", intrinsic.name.as_str())); } }
+                                                            },
+                                                            None => { return execution_error(&mut errors, format!("intrinsic {} received an unknown method list", intrinsic.name.as_str())); }
+                                                        } },
+                                                        None => { return execution_error(&mut errors, format!("intrinsic {} requires a non-negative method index", intrinsic.name.as_str())); }
+                                                    } },
+                                                    None => { return execution_error(&mut errors, format!("intrinsic {} requires a MethodInfoList", intrinsic.name.as_str())); }
+                                                }
+                                            },
+                                            IntrinsicKind::MethodParameterType => {
+                                                if instruction.operands.len() != 3 { return execution_error(&mut errors, format!("intrinsic {} requires MethodInfoList, method index and parameter index", intrinsic.name.as_str())); }
+                                                let list_value = instruction.operands.get(0);
+                                                let method_index_value = instruction.operands.get(1);
+                                                let parameter_index_value = instruction.operands.get(2);
+                                                match runtime_method_info_list(&frame, list_value) {
+                                                    Some(type_id) => { match non_negative_index(&frame, method_index_value) {
+                                                        Some(method_index) => { match non_negative_index(&frame, parameter_index_value) {
+                                                            Some(parameter_index) => { match bytecode_type_index(bytecode, type_id) {
+                                                                Some(type_index) => {
+                                                                    let info = bytecode.types.get_ref(type_index as i64);
+                                                                    if method_index >= info.method_count { return execution_error(&mut errors, format!("intrinsic {} method index {} is out of bounds", intrinsic.name.as_str(), method_index)); }
+                                                                    let method = info.method_infos.get_ref(method_index as i64);
+                                                                    if parameter_index >= method.parameter_types.len() { return execution_error(&mut errors, format!("intrinsic {} parameter index {} is out of bounds", intrinsic.name.as_str(), parameter_index)); }
+                                                                    let parameter_type = method.parameter_types.get_ref(parameter_index as i64);
+                                                                    match bytecode_type_id(bytecode, parameter_type) {
+                                                                        Some(parameter_type_id) => { match instruction.result { Some(result_id) => { store_runtime_value(&mut frame, result_id, RuntimeValue::TypeInfo(parameter_type_id)); frame.instruction_pointer += 1; }, None => { return execution_error(&mut errors, format!("intrinsic {} must produce TypeInfo", intrinsic.name.as_str())); } } },
+                                                                        None => { return execution_error(&mut errors, format!("intrinsic {} parameter type is missing from metadata", intrinsic.name.as_str())); }
+                                                                    }
+                                                                },
+                                                                None => { return execution_error(&mut errors, format!("intrinsic {} received an unknown method list", intrinsic.name.as_str())); }
+                                                            } },
+                                                            None => { return execution_error(&mut errors, format!("intrinsic {} requires a non-negative parameter index", intrinsic.name.as_str())); }
+                                                        } },
+                                                        None => { return execution_error(&mut errors, format!("intrinsic {} requires a non-negative method index", intrinsic.name.as_str())); }
+                                                    } },
+                                                    None => { return execution_error(&mut errors, format!("intrinsic {} requires a MethodInfoList", intrinsic.name.as_str())); }
+                                                }
+                                            },
+                                            _ => {
+                                                return execution_error(&mut errors, format!("intrinsic {} is registered but its host capability is not implemented yet", intrinsic.name.as_str()));
+                                            }
+                                        }
+                                    },
+                                    None => { return execution_error(&mut errors, format!("bytecode call references unavailable intrinsic {}", intrinsic_id)); }
+                                }
+                            },
+                            None => {
+                                match instruction.callee {
+                                    Some(callee) => {
+                                        match bytecode_function_index(bytecode, callee) {
+                                            Some(function_index) => {
+                                                let function = bytecode.functions.get_ref(function_index as i64);
+                                                if instruction.operands.len() != function.parameter_names.len() {
+                                                    return execution_error(&mut errors, format!("call to function {} requires {} arguments but has {}", callee, function.parameter_names.len(), instruction.operands.len()));
+                                                }
+                                                match function.entry {
+                                                    Some(entry) => {
+                                                        let mut callee_frame = new ExecutionFrame { function_id: callee, instruction_pointer: entry, return_result: instruction.result, values: Vec::new::<RuntimeSlot>(), bindings: Vec::new::<RuntimeBinding>(), aliases: Vec::new::<RuntimeAlias>(), ranges: Vec::new::<RangeState>() };
+                                                        let mut argument_index: i64 = 0;
+                                                        while argument_index < instruction.operands.len() as i64 {
+                                                            let operand_id = instruction.operands.get(argument_index);
+                                                            match runtime_owned_value(&frame, operand_id) {
+                                                                Some(value) => {
+                                                                    let parameter_value_id = bytecode.instructions.len() + argument_index as Size;
+                                                                    let parameter_name: &String = function.parameter_names.get_ref(argument_index);
+                                                                    store_runtime_value(&mut callee_frame, parameter_value_id, value);
+                                                                    bind_runtime_name(&mut callee_frame, parameter_name.as_str(), parameter_value_id);
+                                                                },
+                                                                None => { return execution_error(&mut errors, format!("call to function {} reads unavailable argument {}", callee, operand_id)); }
+                                                            }
+                                                            argument_index += 1;
+                                                        }
+                                                        frame.instruction_pointer += 1;
+                                                        let caller_frame = frame;
+                                                        call_stack.push(caller_frame);
+                                                        frame = callee_frame;
+                                                    },
+                                                    None => { return execution_error(&mut errors, format!("call target {} has no executable entry", callee)); }
+                                                }
+                                            },
+                                            None => { return execution_error(&mut errors, format!("call target {} is not present in the bytecode module", callee)); }
+                                        }
+                                    },
+                                    None => { return execution_error(&mut errors, format!("call {} has no resolved target", frame.instruction_pointer)); }
+                                }
+                            }
+                        }
+                    },
                     _ => { return execution_error(&mut errors, format!("bytecode instruction {} ({}) is not executable yet", frame.instruction_pointer, instruction.op.to_string())); }
                 }
             }
@@ -1037,7 +2894,7 @@ fn execute_function(bytecode: &BytecodeModule, function_id: Size) -> BytecodeExe
     }
 }
 
-fn lower_to_bytecode(module: &CodegenResult) -> BytecodeModule {
+fn lower_to_bytecode(module: &CodegenResult, lowered: &LoweringResult) -> BytecodeModule {
     let mut instructions = Vec::new::<BytecodeInstruction>();
     let constants = collect_constants(module);
     let mut index: i64 = 0;
@@ -1048,23 +2905,37 @@ fn lower_to_bytecode(module: &CodegenResult) -> BytecodeModule {
             function_id: instruction.function_id,
             block_id: instruction.block_id,
             operands: copy_operands(&instruction.expression_ids),
+            member_names: instruction_member_names(lowered, instruction.result),
             result: instruction.result,
             value_type: instruction.result_type.duplicate(),
             constant: instruction_constant(&instruction.kind, &constants, instruction.detail.as_str()),
             target: instruction_target(module, index as Size),
             true_target: instruction_true_target(&instruction.kind, index as Size, module.instructions.len()),
+            callee: instruction_callee(module, &instruction.kind, instruction.detail.as_str()),
+            intrinsic: None,
             detail: String::from(instruction.detail.as_str())
         });
         index += 1;
     }
     let functions = collect_functions(module, &instructions);
-    return new BytecodeModule { instructions: instructions, constants: constants, functions: functions, valid: module.valid };
+    let intrinsics = collect_intrinsics(&functions);
+    let types = collect_type_metadata(&functions, &instructions, &lowered.types);
+    let mut call_index: i64 = 0;
+    while call_index < instructions.len() as i64 {
+        let instruction = instructions.get_mut(call_index);
+        match instruction.callee {
+            Some(function_id) => { instruction.intrinsic = intrinsic_id_for_function(&intrinsics, function_id); },
+            None => {}
+        }
+        call_index += 1;
+    }
+    return new BytecodeModule { instructions: instructions, constants: constants, functions: functions, intrinsics: intrinsics, types: types, valid: module.valid };
 }
 
 pub fn compile(lowered: &LoweringResult) -> BackendModule {
     let mut result = emit(lowered);
     validate_module(&mut result);
-    let mut bytecode = lower_to_bytecode(&result);
+    let mut bytecode = lower_to_bytecode(&result, lowered);
     let bytecode_errors = verify_bytecode(&mut bytecode);
     let mut error_index: i64 = 0;
     while error_index < bytecode_errors.len() as i64 {

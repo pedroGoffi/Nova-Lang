@@ -3,7 +3,7 @@ use std::core::types::Size;
 use std::collections::vec::Vec;
 use std::text::string::String;
 use std::core::option::Option;
-use frontend::ast::{Program, Item, Span, Diagnostic, DiagnosticSeverity, Expr, Stmt, Param, MatchArm};
+use frontend::ast::{Program, Item, Span, Diagnostic, DiagnosticSeverity, Expr, Stmt, Param, MatchArm, Attribute};
 use frontend::parser::parse;
 
 // Name resolution is deliberately separate from parsing.  This first pass
@@ -29,7 +29,30 @@ pub class Symbol {
 
 pub class ResolutionResult {
     pub symbols: Vec<Symbol>,
+    pub annotations: Vec<ResolvedAnnotation>,
     pub diagnostics: Vec<Diagnostic>
+}
+
+pub typedef AnnotationId = Size;
+
+pub enum AnnotationKind {
+    Builtin,
+    Comptime,
+    User
+}
+
+pub class ResolvedAnnotation {
+    pub id: AnnotationId,
+    pub valid: bool,
+    pub kind: AnnotationKind,
+    // Only user annotations have an executable handler.  This is the stable
+    // function identity used by lowering and the backend; `name` remains
+    // presentation data and never grants a comptime capability.
+    pub handler_function: Option<Size>,
+    pub name: String,
+    pub target_name: String,
+    pub args: Vec<String>,
+    pub span: Span
 }
 
 pub class Binding {
@@ -49,13 +72,179 @@ impl Scope {
 
 pub class Resolver {
     symbols: Vec<Symbol>,
+    annotations: Vec<ResolvedAnnotation>,
     diagnostics: Vec<Diagnostic>,
     scopes: Vec<Scope>
 }
 
 impl Resolver {
     pub static fn new() -> Resolver {
-        return new Resolver { symbols: Vec::new::<Symbol>(), diagnostics: Vec::new::<Diagnostic>(), scopes: Vec::new::<Scope>() };
+        return new Resolver { symbols: Vec::new::<Symbol>(), annotations: Vec::new::<ResolvedAnnotation>(), diagnostics: Vec::new::<Diagnostic>(), scopes: Vec::new::<Scope>() };
+    }
+
+    fn annotation_kind(self: &Self, name: str) -> AnnotationKind {
+        if std::text::string::equals_text(name, "builtin") { return AnnotationKind::Builtin; }
+        if std::text::string::equals_text(name, "comptime") { return AnnotationKind::Comptime; }
+        return AnnotationKind::User;
+    }
+
+    fn has_annotation(self: &Self, target_name: str, annotation_name: str) -> bool {
+        let mut index: i64 = 0;
+        while index < self.annotations.len() as i64 {
+            let registered = self.annotations.get_ref(index);
+            if std::text::string::equals_text(registered.target_name.as_str(), target_name)
+                && std::text::string::equals_text(registered.name.as_str(), annotation_name) { return true; }
+            index += 1;
+        }
+        return false;
+    }
+
+    fn annotation_error(self: &mut Self, message: str, span: &Span) -> () {
+        self.diagnostics.push(new Diagnostic { severity: DiagnosticSeverity::Error, message: String::from(message), span: new Span { start_offset: span.start_offset, end_offset: span.end_offset, start_line: span.start_line, start_column: span.start_column, end_line: span.end_line, end_column: span.end_column } });
+        return;
+    }
+
+    fn register_attributes(self: &mut Self, target_name: str, attributes: &Vec<Attribute>, allows_comptime: bool) -> () {
+        let mut index: i64 = 0;
+        while index < attributes.len() as i64 {
+            let attribute = attributes.get_ref(index);
+            if self.has_annotation(target_name, attribute.name.as_str()) {
+                self.annotation_error("duplicate annotation on declaration", &attribute.span);
+                index += 1;
+                continue;
+            }
+            let kind = self.annotation_kind(attribute.name.as_str());
+            let mut valid = true;
+            match &kind {
+                AnnotationKind::Comptime => {
+                    if !allows_comptime { self.annotation_error("comptime annotation requires a function body", &attribute.span); valid = false; }
+                    if attribute.args.len() != 0 { self.annotation_error("comptime annotation does not accept arguments", &attribute.span); valid = false; }
+                },
+                AnnotationKind::Builtin => {
+                    if attribute.args.len() != 1 { self.annotation_error("builtin annotation requires exactly one protocol name", &attribute.span); valid = false; }
+                },
+                AnnotationKind::User => {}
+            }
+            if valid {
+                let mut args = Vec::new::<String>();
+                let mut arg_index: i64 = 0;
+                while arg_index < attribute.args.len() as i64 {
+                    let arg: &String = attribute.args.get_ref(arg_index);
+                    args.push(String::from(arg.as_str()));
+                    arg_index += 1;
+                }
+                self.annotations.push(new ResolvedAnnotation { id: self.annotations.len() as AnnotationId, valid: true, kind: kind, handler_function: None, name: String::from(attribute.name.as_str()), target_name: String::from(target_name), args: args, span: new Span { start_offset: attribute.span.start_offset, end_offset: attribute.span.end_offset, start_line: attribute.span.start_line, start_column: attribute.span.start_column, end_line: attribute.span.end_line, end_column: attribute.span.end_column } });
+            }
+            index += 1;
+        }
+        return;
+    }
+
+    fn register_item_annotations(self: &mut Self, item: &Item) -> () {
+        match item {
+            Item::Function(function) => { self.register_attributes(function.name.as_str(), &function.attributes, true); },
+            Item::Extern(function) => { self.register_attributes(function.name.as_str(), &function.attributes, false); },
+            Item::Struct(value) => { self.register_attributes(value.name.as_str(), &value.attributes, false); },
+            Item::Enum(value) => { self.register_attributes(value.name.as_str(), &value.attributes, false); },
+            Item::Trait(value) => { self.register_attributes(value.name.as_str(), &value.attributes, false); },
+            _ => {}
+        }
+        return;
+    }
+
+    fn function_has_attribute(self: &Self, program: &Program, function_name: str, attribute_name: str) -> bool {
+        let mut item_index: i64 = 0;
+        while item_index < program.items.len() as i64 {
+            match program.items.get_ref(item_index) {
+                Item::Function(function) => {
+                    if std::text::string::equals_text(function.name.as_str(), function_name) {
+                        let mut attribute_index: i64 = 0;
+                        while attribute_index < function.attributes.len() as i64 {
+                            let attribute = function.attributes.get_ref(attribute_index);
+                            if std::text::string::equals_text(attribute.name.as_str(), attribute_name) { return true; }
+                            attribute_index += 1;
+                        }
+                        return false;
+                    }
+                },
+                _ => {}
+            }
+            item_index += 1;
+        }
+        return false;
+    }
+
+    fn comptime_handler_has_signature(self: &Self, program: &Program, function_name: str) -> bool {
+        let mut item_index: i64 = 0;
+        while item_index < program.items.len() as i64 {
+            match program.items.get_ref(item_index) {
+                Item::Function(function) => {
+                    if std::text::string::equals_text(function.name.as_str(), function_name) {
+                        if function.params.len() != 0 { return false; }
+                        match &function.result {
+                            frontend::ast::TypeRef::Named(name) => { return std::text::string::equals_text(name.as_str(), "unit"); },
+                            _ => { return false; }
+                        }
+                    }
+                },
+                _ => {}
+            }
+            item_index += 1;
+        }
+        return false;
+    }
+
+    fn function_id(self: &Self, program: &Program, function_name: str) -> Option<Size> {
+        let mut item_index: i64 = 0;
+        let mut function_id: Size = 0;
+        while item_index < program.items.len() as i64 {
+            match program.items.get_ref(item_index) {
+                Item::Function(function) => {
+                    if std::text::string::equals_text(function.name.as_str(), function_name) { return Some(function_id); }
+                    function_id += 1;
+                },
+                _ => {}
+            }
+            item_index += 1;
+        }
+        return None;
+    }
+
+    fn validate_user_annotations(self: &mut Self, program: &Program) -> () {
+        let mut index: i64 = 0;
+        while index < self.annotations.len() as i64 {
+            let registered = self.annotations.get_ref(index);
+            let is_user = match &registered.kind {
+                AnnotationKind::User => { true },
+                _ => { false }
+            };
+            if is_user {
+                let name = String::from(registered.name.as_str());
+                let argument_count = registered.args.len();
+                let span = new Span { start_offset: registered.span.start_offset, end_offset: registered.span.end_offset, start_line: registered.span.start_line, start_column: registered.span.start_column, end_line: registered.span.end_line, end_column: registered.span.end_column };
+                let has_handler = self.function_has_attribute(program, name.as_str(), "comptime");
+                let valid_signature = self.comptime_handler_has_signature(program, name.as_str());
+                let mut valid = true;
+                if !has_handler {
+                    self.annotation_error("user annotation must resolve to a function marked comptime", &span);
+                    valid = false;
+                } else {
+                    if argument_count != 0 { self.annotation_error("user annotation arguments require a typed annotation context", &span); valid = false; }
+                    if !valid_signature { self.annotation_error("comptime annotation handler must have signature fn() -> unit", &span); valid = false; }
+                }
+                if !valid {
+                    let invalid = self.annotations.get_mut(index);
+                    invalid.valid = false;
+                    invalid.handler_function = None;
+                } else {
+                    let handler_function = self.function_id(program, name.as_str());
+                    let resolved = self.annotations.get_mut(index);
+                    resolved.handler_function = handler_function;
+                }
+            }
+            index += 1;
+        }
+        return;
     }
 
     fn has_name(self: &Self, name: str) -> bool {
@@ -263,8 +452,10 @@ impl Resolver {
             let item: &Item = program.items.get_ref(index);
             let span = self.span_for(item_spans, index);
             self.define_item(item, span);
+            self.register_item_annotations(item);
             index += 1;
         }
+        self.validate_user_annotations(program);
         index = 0;
         while index < program.items.len() as i64 {
             self.resolve_item_body(program.items.get_ref(index), expressions);
@@ -275,8 +466,9 @@ impl Resolver {
 
     pub fn finish(self: Self) -> ResolutionResult {
         let symbols = self.symbols;
+        let annotations = self.annotations;
         let diagnostics = self.diagnostics;
-        return new ResolutionResult { symbols: symbols, diagnostics: diagnostics };
+        return new ResolutionResult { symbols: symbols, annotations: annotations, diagnostics: diagnostics };
     }
 }
 

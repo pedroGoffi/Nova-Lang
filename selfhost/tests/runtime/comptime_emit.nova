@@ -1,0 +1,15 @@
+#[emit_generated_function]
+fn generation_target() -> unit {
+    return;
+}
+
+#[comptime]
+fn emit_generated_function() -> unit {
+    comptime_emit("generated_function");
+    return;
+}
+
+#[builtin(comptime_emit)]
+fn comptime_emit(name: String) -> unit {
+    return;
+}

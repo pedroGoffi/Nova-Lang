@@ -56,9 +56,16 @@ impl Lexer {
     }
     fn make(self: &mut Self, kind: str, start: Size, line: Size, column: Size) -> Token {
         let lexeme = self.text(start, self.offset);
-        let token = Token::new(kind, lexeme, self.token_index, start, line, column);
-        println!("{}", token.describe().as_str());
-        self.token_index += 1; return token;
+        let token = Token::new(
+            kind, 
+            lexeme, 
+            self.token_index, 
+            start, 
+            line, 
+            column
+        );        
+        self.token_index += 1; 
+        return token;
     }
     fn skip(self: &mut Self) -> () {
         while !self.eof() {

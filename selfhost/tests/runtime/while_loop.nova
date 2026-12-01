@@ -1,0 +1,7 @@
+fn main() -> i64 {
+    let mut value: i64 = 0;
+    while value < 4 {
+        value = value + 1;
+    }
+    return value;
+}

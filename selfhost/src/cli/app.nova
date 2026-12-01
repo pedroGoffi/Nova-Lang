@@ -7,13 +7,32 @@ use frontend::pipeline::{analyze_file, execute_file};
 fn same(left: str, right: str) -> bool { return equals_text(left, right); }
 
 fn recognized(command: str) -> bool {
-    return same(command, "new") || same(command, "init") || same(command, "add") || same(command, "tree")
-        || same(command, "package") || same(command, "check") || same(command, "build") || same(command, "run")
-        || same(command, "emit-llvm") || same(command, "dump-ast") || same(command, "dump-hir") || same(command, "dump-mir")
-        || same(command, "bootstrap-selfhost") || same(command, "parse-selfhost") || same(command, "run-selfhost") || same(command, "parse-rust")
-        || same(command, "fmt") || same(command, "test") || same(command, "bench") || same(command, "clean")
-        || same(command, "lint") || same(command, "lsp-probe") || same(command, "lsp-sources")
-        || same(command, "doctor") || same(command, "doc") || same(command, "meta");
+    return same(command, "new")
+    || same(command, "init")
+    || same(command, "add")
+    || same(command, "tree")
+    || same(command, "package")
+    || same(command, "check")
+    || same(command, "build")
+    || same(command, "run")
+    || same(command, "emit-llvm")
+    || same(command, "dump-ast")
+    || same(command, "dump-hir")
+    || same(command, "dump-mir")
+    || same(command, "bootstrap-selfhost")
+    || same(command, "parse-selfhost")
+    || same(command, "run-selfhost")
+    || same(command, "parse-rust")
+    || same(command, "fmt")
+    || same(command, "test")
+    || same(command, "bench")
+    || same(command, "clean")
+    || same(command, "lint")
+    || same(command, "lsp-probe")
+    || same(command, "lsp-sources")
+    || same(command, "doctor")
+    || same(command, "doc")
+    || same(command, "meta");
 }
 
 pub fn execute_cli(args: Args) -> i32 {
