@@ -4,14 +4,16 @@ use std::core::value::Display;
 use std::collections::vec::Vec;
 use std::error::error::Error;
 use std::error::result::Result;
-use std::io::file::read_into;
+use std::io::file::{read_into, write_all};
 use std::memory::raw;
 use std::text::string::String;
+use std::text::string::equals_text;
 use frontend::parser::parse;
 use frontend::resolver::resolve;
 use frontend::typecheck::check;
 use frontend::lowering::lower;
 use backend::codegen::{compile, BackendModule, ComptimeExecution, GeneratedItem, GeneratedItemKind};
+use backend::llvm::emit_llvm;
 use frontend::ast::{Diagnostic, Program, Item, Function, FunctionMode, TypeRef, Stmt, Span};
 
 pub enum FrontendPhase {
@@ -332,6 +334,36 @@ pub fn execute_file(path: str) -> i32 {
     let contents: Result<String,Error> = read_source(path);
     match contents {
         Ok(source) => { return unsafe { execute_text(source.as_str()) }; }
+        Err(error) => {
+            eprintln!("nova: could not read '{}': {}", path, error);
+            return 1;
+        }
+    }
+}
+
+#[unsafe]
+pub fn emit_llvm_text(source: str, output: str) -> i32 {
+    let compilation = compile_source(core::address(source) as (*const u8));
+    if compilation.report.has_errors() { return print_report(&compilation.report); }
+    let llvm = emit_llvm(&compilation.backend.bytecode);
+    if equals_text(output, "") {
+        print!("{}", llvm.as_str());
+        return 0;
+    }
+    println!("{llvm}");
+    //let written = write_all(output, llvm.as_str());
+    //if written < 0 {
+    //    eprintln!("nova: could not write LLVM output '{}'", output);
+    //    return 1;
+    //}
+    //println!("Wrote {}", output);
+    return 0;
+}
+
+pub fn emit_llvm_file(path: str, output: str) -> i32 {
+    let contents: Result<String,Error> = read_source(path);
+    match contents {
+        Ok(source) => { return unsafe { emit_llvm_text(source.as_str(), output) }; }
         Err(error) => {
             eprintln!("nova: could not read '{}': {}", path, error);
             return 1;

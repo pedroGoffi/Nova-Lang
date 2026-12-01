@@ -1,0 +1,422 @@
+// Textual LLVM backend for the self-hosted bytecode boundary.
+//
+// Bytecode is linear; LLVM is not. Every bytecode instruction gets a basic
+// block, so bytecode targets map exactly to LLVM labels.
+use backend::codegen::{BytecodeInstruction, BytecodeModule, BytecodeFunction, BytecodeOp, BytecodeTypeInfo};
+use std::collections::vec::Vec;
+use std::core::option::Option;
+use std::core::types::Size;
+use std::text::string::String;
+use frontend::typecheck::SemanticType;
+
+pub class LLVMEmissionContext {
+    pub output: String,
+    pub diagnostics: Vec<String>,
+    pub emitted_types: Size,
+    pub emitted_functions: Size,
+    pub emitted_instructions: Size,
+    pub valid: bool
+}
+
+impl LLVMEmissionContext {
+    pub static fn new() -> LLVMEmissionContext {
+        return new LLVMEmissionContext { output: String::new(), diagnostics: Vec::new::<String>(), emitted_types: 0, emitted_functions: 0, emitted_instructions: 0, valid: true };
+    }
+
+    fn emit(self: &mut Self, text: String) -> () {
+        self.output.append(text.as_str());
+        return;
+    }
+}
+
+fn llvm_type(ty: &SemanticType) -> String {
+    match ty {
+        SemanticType::Integer => { return String::from("i64"); },
+        SemanticType::Float => { return String::from("double"); },
+        SemanticType::Boolean => { return String::from("i1"); },
+        SemanticType::Unit => { return String::from("void"); },
+        SemanticType::Named(name) => { return format!("%nova.{}", name.as_str()); },
+        // Layout is intentionally deferred for runtime-owned values.
+        _ => { return String::from("ptr"); }
+    }
+}
+
+fn llvm_zero(ty: &SemanticType) -> String {
+    match ty {
+        SemanticType::Float => { return String::from("0.000000e+00"); },
+        SemanticType::Unit => { return String::new(); },
+        SemanticType::Named(_) => { return String::from("zeroinitializer"); },
+        _ => { return String::from("0"); }
+    }
+}
+
+fn value_slot(value: Size) -> String { return format!("%v{}", value); }
+fn local_slot(index: Size) -> String { return format!("%local{}", index); }
+fn block_name(function_id: Size, instruction: Size) -> String { return format!("b{}_{}", function_id, instruction); }
+fn is_storage(op: &BytecodeOp) -> bool {
+    match op {
+        BytecodeOp::Bind => { return true; },
+        BytecodeOp::Store => { return true; },
+        _ => { return false; }
+    }
+}
+
+fn function_index(module: &BytecodeModule, id: Size) -> Option<Size> {
+    let mut index: i64 = 0;
+    while index < module.functions.len() as i64 {
+        if module.functions.get_ref(index).id == id { return Some(index as Size); }
+        index += 1;
+    }
+    return None;
+}
+
+fn parameter_index(function: &BytecodeFunction, name: str) -> Option<Size> {
+    let mut index: i64 = 0;
+    while index < function.parameter_names.len() as i64 {
+        let parameter_name = function.parameter_names.get_ref(index);
+        if std::text::string::equals_text(parameter_name.as_str(), name) { return Some(index as Size); }
+        index += 1;
+    }
+    return None;
+}
+
+fn instruction_type(module: &BytecodeModule, function_id: Size, value: Size) -> SemanticType {
+    let mut index: i64 = 0;
+    while index < module.instructions.len() as i64 {
+        let instruction = module.instructions.get_ref(index);
+        if instruction.function_id == function_id {
+            match instruction.result {
+                Some(result) => { if result == value { return instruction.value_type.duplicate(); } },
+                None => {}
+            }
+        }
+        index += 1;
+    }
+    return SemanticType::Unknown;
+}
+
+fn operand(context: &mut LLVMEmissionContext, module: &BytecodeModule, instruction: &BytecodeInstruction, index: Size) -> String {
+    let value = instruction.operands.get(index as i64);
+    let ty = instruction_type(module, instruction.function_id, value);
+    let llvm_ty = llvm_type(&ty);
+    let slot = value_slot(value);
+    let temporary = format!("%t{}_{}", instruction.function_id, context.emitted_instructions);
+    context.emit(format!("  {} = load {}, ptr {}\n", temporary.as_str(), llvm_ty.as_str(), slot.as_str()));
+    return temporary;
+}
+
+fn local_for_load(module: &BytecodeModule, instruction_index: Size, name: str) -> Option<Size> {
+    let mut index: i64 = instruction_index as i64 - 1;
+    while index >= 0 {
+        let instruction = module.instructions.get_ref(index);
+        if is_storage(&instruction.op) && std::text::string::equals_text(instruction.detail.as_str(), name) { return Some(index as Size); }
+        index -= 1;
+    }
+    return None;
+}
+
+fn emit_module(context: &mut LLVMEmissionContext) -> () {
+    context.emit(String::from("; Nova self-hosted LLVM IR\nsource_filename = \"nova_module\"\ntarget triple = \"x86_64-unknown-linux-gnu\"\n\n"));
+    return;
+}
+
+fn emit_types(context: &mut LLVMEmissionContext, module: &BytecodeModule) -> () {
+    let mut index: i64 = 0;
+    while index < module.types.len() as i64 {
+        let info: &BytecodeTypeInfo = module.types.get_ref(index);
+        let mut fields = String::new();
+        let mut field_index: i64 = 0;
+        while field_index < info.fields.len() as i64 {
+            if field_index > 0 { fields.append(", "); }
+            let field = info.fields.get_ref(field_index);
+            let field_type = llvm_type(&field.ty);
+            fields.append(field_type.as_str());
+            field_index += 1;
+        }
+        if fields.is_empty() { fields.append("i8"); }
+        context.emit(format!("%nova.{} = type {{ {} }}\n", info.name.as_str(), fields.as_str()));
+        context.emitted_types += 1;
+        index += 1;
+    }
+    if module.types.len() > 0 { context.emit(String::from("\n")); }
+    return;
+}
+
+fn emit_result_alloca(context: &mut LLVMEmissionContext, instruction: &BytecodeInstruction) -> () {
+    match instruction.result {
+        Some(result) => {
+            let ty = llvm_type(&instruction.value_type);
+            if !std::text::string::equals_text(ty.as_str(), "void") { context.emit(format!("  {} = alloca {}\n", value_slot(result).as_str(), ty.as_str())); }
+        },
+        None => {}
+    }
+    return;
+}
+
+fn emit_allocas(context: &mut LLVMEmissionContext, module: &BytecodeModule, function: &BytecodeFunction) -> () {
+    let mut index: i64 = 0;
+    while index < module.instructions.len() as i64 {
+        let instruction = module.instructions.get_ref(index);
+        if instruction.function_id == function.id {
+            emit_result_alloca(context, instruction);
+            if is_storage(&instruction.op) && instruction.operands.len() > 0 {
+                let ty = instruction_type(module, function.id, instruction.operands.get(0));
+                context.emit(format!("  {} = alloca {}\n", local_slot(index as Size).as_str(), llvm_type(&ty).as_str()));
+            }
+        }
+        index += 1;
+    }
+    return;
+}
+
+fn llvm_constant_value(instruction: &BytecodeInstruction) -> String {
+    match &instruction.value_type {
+        SemanticType::Boolean => {
+            if std::text::string::equals_text(instruction.detail.as_str(), "true") { return String::from("1"); }
+            return String::from("0");
+        },
+        SemanticType::Text => { return String::from("null"); },
+        _ => { return String::from(instruction.detail.as_str()); }
+    }
+}
+
+fn binary_opcode(detail: str) -> String {
+    if std::text::string::equals_text(detail, "+") { return String::from("add"); }
+    if std::text::string::equals_text(detail, "-") { return String::from("sub"); }
+    if std::text::string::equals_text(detail, "*") { return String::from("mul"); }
+    if std::text::string::equals_text(detail, "/") { return String::from("sdiv"); }
+    if std::text::string::equals_text(detail, "%") { return String::from("srem"); }
+    if std::text::string::equals_text(detail, "==") { return String::from("icmp eq"); }
+    if std::text::string::equals_text(detail, "!=") { return String::from("icmp ne"); }
+    if std::text::string::equals_text(detail, "<") { return String::from("icmp slt"); }
+    if std::text::string::equals_text(detail, "<=") { return String::from("icmp sle"); }
+    if std::text::string::equals_text(detail, ">") { return String::from("icmp sgt"); }
+    if std::text::string::equals_text(detail, ">=") { return String::from("icmp sge"); }
+    if std::text::string::equals_text(detail, "&&") { return String::from("and"); }
+    if std::text::string::equals_text(detail, "||") { return String::from("or"); }
+    return String::from("add");
+}
+
+fn float_binary_opcode(detail: str) -> String {
+    if std::text::string::equals_text(detail, "+") { return String::from("fadd"); }
+    if std::text::string::equals_text(detail, "-") { return String::from("fsub"); }
+    if std::text::string::equals_text(detail, "*") { return String::from("fmul"); }
+    if std::text::string::equals_text(detail, "/") { return String::from("fdiv"); }
+    if std::text::string::equals_text(detail, "==") { return String::from("fcmp oeq"); }
+    if std::text::string::equals_text(detail, "!=") { return String::from("fcmp one"); }
+    if std::text::string::equals_text(detail, "<") { return String::from("fcmp olt"); }
+    if std::text::string::equals_text(detail, "<=") { return String::from("fcmp ole"); }
+    if std::text::string::equals_text(detail, ">") { return String::from("fcmp ogt"); }
+    if std::text::string::equals_text(detail, ">=") { return String::from("fcmp oge"); }
+    return String::from("fadd");
+}
+
+fn opcode_for_type(ty: &SemanticType, detail: str) -> String {
+    match ty {
+        SemanticType::Float => { return float_binary_opcode(detail); },
+        _ => { return binary_opcode(detail); }
+    }
+}
+
+fn emit_constant(context: &mut LLVMEmissionContext, instruction: &BytecodeInstruction) -> () {
+    match instruction.result {
+        Some(result) => {
+            let ty = llvm_type(&instruction.value_type);
+            let value = llvm_constant_value(instruction);
+            context.emit(format!("  store {} {}, ptr {}\n", ty.as_str(), value.as_str(), value_slot(result).as_str()));
+        },
+        None => { context.diagnostics.push(String::from("const without result")); context.valid = false; }
+    }
+    return;
+}
+
+fn emit_instruction(context: &mut LLVMEmissionContext, module: &BytecodeModule, instruction_index: Size) -> bool {
+    let instruction = module.instructions.get_ref(instruction_index as i64);
+    match instruction.op {
+        BytecodeOp::Const => { emit_constant(context, instruction); },
+        BytecodeOp::Bind => {
+            if instruction.operands.len() > 0 {
+                let value = operand(context, module, instruction, 0);
+                let ty = instruction_type(module, instruction.function_id, instruction.operands.get(0));
+                context.emit(format!("  store {} {}, ptr {}\n", llvm_type(&ty).as_str(), value.as_str(), local_slot(instruction_index).as_str()));
+            }
+        },
+        BytecodeOp::Store => {
+            if instruction.operands.len() > 0 {
+                let value = operand(context, module, instruction, 0);
+                let ty = instruction_type(module, instruction.function_id, instruction.operands.get(0));
+                context.emit(format!("  store {} {}, ptr {}\n", llvm_type(&ty).as_str(), value.as_str(), local_slot(instruction_index).as_str()));
+            }
+        },
+        BytecodeOp::Load => {
+            match instruction.result {
+                Some(result) => {
+                    let ty = llvm_type(&instruction.value_type);
+                    match local_for_load(module, instruction_index, instruction.detail.as_str()) {
+                        Some(local) => {
+                            let temporary = format!("%load{}_{}", instruction.function_id, context.emitted_instructions);
+                            context.emit(format!("  {} = load {}, ptr {}\n  store {} {}, ptr {}\n", temporary.as_str(), ty.as_str(), local_slot(local).as_str(), ty.as_str(), temporary.as_str(), value_slot(result).as_str()));
+                        },
+                        None => {
+                            let function = module.functions.get_ref(function_index(module, instruction.function_id).unwrap_or(0) as i64);
+                            match parameter_index(function, instruction.detail.as_str()) {
+                                Some(parameter) => { context.emit(format!("  store {} %arg{}, ptr {}\n", ty.as_str(), parameter, value_slot(result).as_str())); },
+                                None => { context.emit(format!("  store {} {}, ptr {}\n", ty.as_str(), llvm_zero(&instruction.value_type).as_str(), value_slot(result).as_str())); }
+                            }
+                        }
+                    }
+                },
+                None => {}
+            }
+        },
+        BytecodeOp::Unary => {
+            match instruction.result {
+                Some(result) => {
+                    let ty = llvm_type(&instruction.value_type);
+                    let left = operand(context, module, instruction, 0);
+                    let temporary = format!("%op{}_{}", instruction.function_id, context.emitted_instructions);
+                    if std::text::string::equals_text(instruction.detail.as_str(), "!") { context.emit(format!("  {} = xor i1 {}, true\n", temporary.as_str(), left.as_str())); }
+                    else { context.emit(format!("  {} = sub {} 0, {}\n", temporary.as_str(), ty.as_str(), left.as_str())); }
+                    context.emit(format!("  store {} {}, ptr {}\n", ty.as_str(), temporary.as_str(), value_slot(result).as_str()));
+                },
+                None => {}
+            }
+        },
+        BytecodeOp::Binary => {
+            match instruction.result {
+                Some(result) => {
+                    let ty = llvm_type(&instruction.value_type);
+                    let operand_type = instruction_type(module, instruction.function_id, instruction.operands.get(0));
+                    let operand_ty = llvm_type(&operand_type);
+                    let left = operand(context, module, instruction, 0);
+                    let right = if instruction.operands.len() > 1 { operand(context, module, instruction, 1) } else { String::new() };
+                    let temporary = format!("%op{}_{}", instruction.function_id, context.emitted_instructions);
+                    let opcode = opcode_for_type(&operand_type, instruction.detail.as_str());
+                    context.emit(format!("  {} = {} {} {}, {}\n", temporary.as_str(), opcode.as_str(), operand_ty.as_str(), left.as_str(), right.as_str()));
+                    context.emit(format!("  store {} {}, ptr {}\n", ty.as_str(), temporary.as_str(), value_slot(result).as_str()));
+                },
+                None => {}
+            }
+        },
+        BytecodeOp::Call => {
+            match instruction.callee {
+                Some(callee) => {
+                    match function_index(module, callee) {
+                        Some(found) => {
+                            let function = module.functions.get_ref(found as i64);
+                            let mut arguments = String::new();
+                            let mut index: i64 = 0;
+                            while index < instruction.operands.len() as i64 {
+                                if index > 0 { arguments.append(", "); }
+                                let value = operand(context, module, instruction, index as Size);
+                                let ty = instruction_type(module, instruction.function_id, instruction.operands.get(index));
+                                arguments.append(format!("{} {}", llvm_type(&ty).as_str(), value.as_str()).as_str());
+                                index += 1;
+                            }
+                            let return_ty = llvm_type(&function.return_type);
+                            match instruction.result {
+                                Some(result) => {
+                                    if std::text::string::equals_text(return_ty.as_str(), "void") { context.emit(format!("  call {} @\"{}\"({})\n", return_ty.as_str(), function.name.as_str(), arguments.as_str())); }
+                                    else {
+                                        let temporary = format!("%call{}_{}", instruction.function_id, context.emitted_instructions);
+                                        context.emit(format!("  {} = call {} @\"{}\"({})\n  store {} {}, ptr {}\n", temporary.as_str(), return_ty.as_str(), function.name.as_str(), arguments.as_str(), return_ty.as_str(), temporary.as_str(), value_slot(result).as_str()));
+                                    }
+                                },
+                                None => { context.emit(format!("  call {} @\"{}\"({})\n", return_ty.as_str(), function.name.as_str(), arguments.as_str())); }
+                            }
+                        },
+                        None => { context.diagnostics.push(format!("call references missing function {}", callee)); context.valid = false; }
+                    }
+                },
+                None => { context.diagnostics.push(String::from("call without callee")); context.valid = false; }
+            }
+        },
+        BytecodeOp::Return => {
+            let function = module.functions.get_ref(function_index(module, instruction.function_id).unwrap_or(0) as i64);
+            let return_ty = llvm_type(&function.return_type);
+            if std::text::string::equals_text(return_ty.as_str(), "void") { context.emit(String::from("  ret void\n")); }
+            else if instruction.operands.len() > 0 {
+                let value = operand(context, module, instruction, 0);
+                context.emit(format!("  ret {} {}\n", return_ty.as_str(), value.as_str()));
+            } else { context.emit(format!("  ret {} {}\n", return_ty.as_str(), llvm_zero(&function.return_type).as_str())); }
+            context.emitted_instructions += 1;
+            return true;
+        },
+        BytecodeOp::BranchIf => {
+            let condition = operand(context, module, instruction, 0);
+            match instruction.target {
+                Some(false_target) => { context.emit(format!("  br i1 {}, label %{}, label %{}\n", condition.as_str(), block_name(instruction.function_id, instruction.true_target.unwrap_or(instruction_index + 1)).as_str(), block_name(instruction.function_id, false_target).as_str())); },
+                None => { context.emit(format!("  br label %{}\n", block_name(instruction.function_id, instruction.true_target.unwrap_or(instruction_index + 1)).as_str())); }
+            }
+            context.emitted_instructions += 1;
+            return true;
+        },
+        BytecodeOp::Jump => {
+            match instruction.target {
+                Some(target) => { context.emit(format!("  br label %{}\n", block_name(instruction.function_id, target).as_str())); context.emitted_instructions += 1; return true; },
+                None => {}
+            }
+        },
+        BytecodeOp::Break => {
+            match instruction.target {
+                Some(target) => { context.emit(format!("  br label %{}\n", block_name(instruction.function_id, target).as_str())); context.emitted_instructions += 1; return true; },
+                None => {}
+            }
+        },
+        BytecodeOp::Continue => {
+            match instruction.target {
+                Some(target) => { context.emit(format!("  br label %{}\n", block_name(instruction.function_id, target).as_str())); context.emitted_instructions += 1; return true; },
+                None => {}
+            }
+        },
+        BytecodeOp::LoopStart => {},
+        _ => {}
+    }
+    context.emitted_instructions += 1;
+    return false;
+}
+
+fn emit_function(context: &mut LLVMEmissionContext, module: &BytecodeModule, function: &BytecodeFunction) -> () {
+    let return_ty = llvm_type(&function.return_type);
+    let mut signature = format!("define {} @\"{}\"(", return_ty.as_str(), function.name.as_str());
+    let mut index: i64 = 0;
+    while index < function.parameter_types.len() as i64 {
+        if index > 0 { signature.append(", "); }
+        signature.append(format!("{} %arg{}", llvm_type(function.parameter_types.get_ref(index)).as_str(), index).as_str());
+        index += 1;
+    }
+    signature.append(") {\nentry:\n");
+    context.emit(signature);
+    emit_allocas(context, module, function);
+    match function.entry {
+        Some(entry) => { context.emit(format!("  br label %{}\n", block_name(function.id, entry).as_str())); },
+        None => { if std::text::string::equals_text(return_ty.as_str(), "void") { context.emit(String::from("  ret void\n")); } else { context.emit(format!("  ret {} {}\n", return_ty.as_str(), llvm_zero(&function.return_type).as_str())); } }
+    }
+    let mut instruction_index: i64 = 0;
+    while instruction_index < module.instructions.len() as i64 {
+        let instruction = module.instructions.get_ref(instruction_index);
+        if instruction.function_id == function.id {
+            context.emit(format!("{}:\n", block_name(function.id, instruction_index as Size).as_str()));
+            let terminated = emit_instruction(context, module, instruction_index as Size);
+            if !terminated {
+                let following_index = instruction_index as Size + 1;
+                if following_index < module.instructions.len() && module.instructions.get_ref(following_index as i64).function_id == function.id { context.emit(format!("  br label %{}\n", block_name(function.id, following_index).as_str())); }
+                else if std::text::string::equals_text(return_ty.as_str(), "void") { context.emit(String::from("  ret void\n")); }
+                else { context.emit(format!("  ret {} {}\n", return_ty.as_str(), llvm_zero(&function.return_type).as_str())); }
+            }
+        }
+        instruction_index += 1;
+    }
+    context.emit(String::from("}\n\n"));
+    context.emitted_functions += 1;
+    return;
+}
+
+pub fn emit_llvm(module: &BytecodeModule) -> String {
+    let mut context = LLVMEmissionContext::new();
+    emit_module(&mut context);
+    emit_types(&mut context, module);
+    let mut index: i64 = 0;
+    while index < module.functions.len() as i64 { emit_function(&mut context, module, module.functions.get_ref(index)); index += 1; }
+    return context.output;
+}

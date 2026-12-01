@@ -2,7 +2,7 @@ use std::core::args::Args;
 use std::text::string::equals_text;
 use cli::help::print_usage;
 use cli::options::parse_options;
-use frontend::pipeline::{analyze_file, execute_file};
+use frontend::pipeline::{analyze_file, execute_file, emit_llvm_file};
 
 fn same(left: str, right: str) -> bool { return equals_text(left, right); }
 
@@ -67,6 +67,16 @@ pub fn execute_cli(args: Args) -> i32 {
             return 2;
         }
         return execute_file(args.at(2));
+    }
+
+    if same(command, "emit-llvm") {
+        if args.count() < 3 {
+            eprintln!("nova emit-llvm requires a source path");
+            return 2;
+        }
+        let source_path = args.at(2);
+        let options = parse_options(args);
+        return emit_llvm_file(source_path, options.output.as_str());
     }
 
     // Parse and validate the same global compiler options as the Rust driver.

@@ -37,15 +37,15 @@ pub enum InstructionKind {
     IndexLoad,
     Cast,
     ControlValue,
-    Macro
-    ,BlockStart
-    ,ElseBlockStart
-    ,BlockEnd
-    ,BranchIf
-    ,Jump
-    ,LoopStart
-    ,Break
-    ,Continue
+    Macro,
+    BlockStart,
+    ElseBlockStart,
+    BlockEnd,
+    BranchIf,
+    Jump,
+    LoopStart,
+    Break,
+    Continue
 }
 
 impl Display for InstructionKind {
