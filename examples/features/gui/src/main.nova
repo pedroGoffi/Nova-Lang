@@ -8,7 +8,8 @@ use nova_gui::widgets::BufferList;
 use nova_gui::editor::TextEditor;
 use std::platform::sdl2;
 
-fn main() -> i32 {
+class Application {
+    static fn main() -> i32 {
     // Window owns the SDL2 window, renderer and event buffer.
     let window = Window::open("Nova GUI", 800, 600);
     // The builder keeps visual policy readable and gives every panel the same
@@ -68,4 +69,5 @@ fn main() -> i32 {
     sdl2::shutdown_ttf();
     window.close();
     return 0;
+}
 }

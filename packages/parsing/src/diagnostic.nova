@@ -1,7 +1,7 @@
 use std::text::string::String;
 use super::source::Span;
 
-pub struct ParseDiagnostic {
+pub class ParseDiagnostic {
     pub code: String,
     pub message: String,
     pub span: Span

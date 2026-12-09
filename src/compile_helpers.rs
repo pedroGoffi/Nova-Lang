@@ -146,6 +146,11 @@ fn visit_items(items: &mut [Item], mode: HelperMode, shadowed: &std::collections
                 visit_items(std::slice::from_mut(inner.as_mut()), mode, shadowed)
             }
             Item::Namespace { items, .. } => visit_items(items, mode, shadowed),
+            Item::Struct(structure) => {
+                for method in &mut structure.methods {
+                    visit_stmts(&mut method.body, mode, shadowed)
+                }
+            }
             Item::Function(f) => visit_stmts(&mut f.body, mode, shadowed),
             Item::Impl(block) => {
                 for f in &mut block.methods {

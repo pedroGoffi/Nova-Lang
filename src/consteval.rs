@@ -459,6 +459,10 @@ impl Engine {
                             self.inline_expr(default, ns, &HashSet::new())?;
                         }
                     }
+                    for method in &mut decl.methods {
+                        let args = method.params.iter().map(|p| p.name.clone()).collect();
+                        self.inline_block(&mut method.body, ns, &args)?;
+                    }
                 }
                 Item::Function(f) => {
                     let args = f.params.iter().map(|p| p.name.clone()).collect();
@@ -998,7 +1002,12 @@ impl Engine {
                         Value::Float(v) => Expr::Float(v),
                     };
                 } else if mandatory {
-                    return Err(format!("error[NOVA-CTFE016]: comptime function '{name}' requires compile-time constant arguments"));
+                    // Scalar #[comptime] calls are intentionally left for the
+                    // lowered evaluator. At this point a local may still be a
+                    // constant after HIR/MIR propagation (for example
+                    // `let n = 3; square(n)`). The MIR pass is the authority
+                    // for that decision; it emits NOVA-CTFE016 only when the
+                    // lowered value is genuinely runtime-dependent.
                 }
             }
         }
@@ -1070,6 +1079,9 @@ impl Engine {
                             self.fold_expr(default, ns)?;
                         }
                     }
+                    for method in &mut decl.methods {
+                        self.fold_stmts(&mut method.body, ns)?;
+                    }
                 }
                 Item::Function(f) => {
                     // Procedural comptime functions are interpreted (and their
@@ -1107,26 +1119,29 @@ pub fn fold(program: &ast::Program) -> Result<ast::Program, String> {
     let mut output = program.clone();
     engine.inline_items(&mut output.items, "")?;
     engine.items(&mut output.items, "")?;
-    // Contract checks and compile-time-only functions are never lowered to
-    // runtime IR. In particular, CTFE-only comparisons over metadata strings
-    // must not become pointer comparisons in the ordinary HIR.
-    fn remove_compile_time_only(items: &mut Vec<Item>) {
+    // Reflection contracts and procedural metadata functions are never lowered
+    // to runtime IR. Scalar #[comptime] functions are deliberately retained:
+    // their body is the input to the lowered HIR/MIR evaluator below.
+    fn remove_compile_time_only(items: &mut Vec<Item>, ns: &str) {
         items.retain(|item| {
-            let inner=match item {Item::Public(value)=>value.as_ref(),other=>other};
-            !matches!(inner, Item::CompileTimeConst(_)) &&
-            !matches!(inner,Item::Function(f) if f.attributes.iter().any(|a|matches!(a.name.as_str(),"comptime"|"comptime_assert")))
+            let inner = match item {
+                Item::Public(value) => value.as_ref(),
+                other => other,
+            };
+            !matches!(inner, Item::CompileTimeConst(_))
+                && !matches!(inner, Item::Function(f) if f.attributes.iter().any(|a| a.name == "comptime_assert") || procedural_comptime(f, ns))
         });
         for item in items {
             let inner = match item {
                 Item::Public(value) => value.as_mut(),
                 other => other,
             };
-            if let Item::Namespace { items, .. } = inner {
-                remove_compile_time_only(items);
+            if let Item::Namespace { name, items } = inner {
+                remove_compile_time_only(items, &q(ns, name));
             }
         }
     }
-    remove_compile_time_only(&mut output.items);
+    remove_compile_time_only(&mut output.items, "");
     Ok(output)
 }
 
@@ -1232,14 +1247,19 @@ mod tests {
     }
 
     #[test]
-    fn scalar_comptime_still_requires_constant_arguments() {
-        let err = source(
-            r#"
+    fn lowered_comptime_still_requires_constant_arguments() {
+        let parsed = grammar::ProgramParser::new()
+            .parse(
+                r#"
             #[comptime] fn square(value: i64) -> i64 { return value * value; }
             fn main() -> i64 { let local: i64 = 3; return square(local); }
         "#,
-        )
-        .unwrap_err();
+            )
+            .unwrap();
+        let surface = crate::surface::lower(&parsed).unwrap();
+        let high = crate::hir::lower(&surface).unwrap();
+        let low = crate::mir::lower(&high).unwrap();
+        let err = crate::comptime::lower(low).unwrap_err();
         assert!(err.contains("NOVA-CTFE016"), "{err}");
 
         let ok = source(

@@ -1,13 +1,73 @@
 import std;
 import nova_backend;
+import json;
 
-use nova_backend::serve;
+use nova_backend::application::Application as BackendApplication;
+use nova_backend::container::Container;
+use nova_backend::middleware::Middleware;
+use nova_backend::http::request::Request;
+use nova_backend::http::response::ResponseWriter;
+use nova_backend::route::{Route, RouteGroup};
+use json::json::builder::JsonBuilder;
+use json::json::printer::stringify;
+use json::json::value::JsonValue;
+use std::text::string::String;
 
-fn home() -> str {
-    return "hello from Nova backend";
+// Controllers are ordinary Nova classes. Their handlers use the Go-shaped
+// (Request, ResponseWriter) contract instead of returning a hidden response.
+class HomeController {
+    static fn home(request: &Request, response: &mut ResponseWriter) -> () {
+        response.text("Nova Laravel is alive");
+        return;
+    }
+
+    static fn health(request: &Request, response: &mut ResponseWriter) -> () {
+        let mut payload = JsonBuilder::object();
+        payload.set(String::from("status"), JsonValue::String(String::from("UP")));
+        let value = payload.build();
+        let encoded = stringify(&value);
+        response.json(encoded.as_str());
+        return;
+    }
+
+    static fn echo(request: &Request, response: &mut ResponseWriter) -> () {
+        response.created(request.body());
+        return;
+    }
 }
 
-fn main() -> i32 {
-    // serve keeps the listener and process alive on :3000.
-    return serve(3000);
+class AppServiceProvider {
+    static fn register(container: &mut Container) -> () {
+        container.singleton("router");
+        container.singleton("http");
+        return;
+    }
+}
+
+class WebRoutes {
+    static fn register(app: &mut BackendApplication) -> () {
+        Route::get(app, "/", HomeController::home);
+        return;
+    }
+}
+
+class ApiRoutes {
+    static fn register(group: RouteGroup) -> RouteGroup {
+        let mut routes = group;
+        routes.middleware(Middleware::api, "/health", HomeController::health);
+        routes.middleware_post(Middleware::api, "/echo", HomeController::echo);
+        return routes;
+    }
+}
+
+class Application {
+    static fn main() -> i32 {
+        let mut app = BackendApplication::configure("Nova Laravel Demo");
+        app.host("127.0.0.1");
+        app.port(3000);
+        app.provider(AppServiceProvider::register);
+        app.with_routes(WebRoutes::register);
+        Route::group(&mut app, "/api", ApiRoutes::register);
+        return app.start();
+    }
 }

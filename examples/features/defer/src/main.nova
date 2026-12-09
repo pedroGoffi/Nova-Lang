@@ -17,7 +17,9 @@ fn use_resource() -> () {
     return;
 }
 
-fn main() -> i32 {
+class Application {
+    static fn main() -> i32 {
     use_resource();
     return 0;
+}
 }

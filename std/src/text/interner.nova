@@ -4,7 +4,7 @@ use std::core::option::Option;
 use std::core::types::Size;
 use std::text::string::String;
 
-pub struct InternId { pub index: Size }
+pub class InternId { pub index: Size }
 pub class StringInterner { ids: HashMap<String,Size>, values: Vec<String> }
 impl StringInterner {
     static fn new() -> Self {

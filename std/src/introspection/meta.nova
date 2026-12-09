@@ -1,10 +1,182 @@
 // Public names for the ergonomic annotation-processor surface.
 // Values of these types exist only during procedural expansion.
 
-pub struct Function {}
-pub struct Type {}
-pub struct Field {}
-pub struct Annotation {}
-pub struct Member {}
-pub struct Parameter {}
-pub struct Body {}
+pub class Function {}
+pub class Type {}
+pub class Field {}
+pub class Fields {}
+pub class Methods {}
+pub class Annotation {}
+pub class Member {}
+pub class Parameter {}
+pub class Body {}
+
+// Program-wide handles make Nova's compile-time model closer to Go's
+// package-oriented tooling: generators can inspect the complete source graph
+// and emit ordinary declarations, without a runtime reflection registry.
+pub class MetaProgram {}
+pub class MetaTypes {}
+pub class MetaArgs {}
+pub class MetaTypeRef {}
+pub class MetaExpr {}
+pub class MetaDecl {}
+pub class MetaDecls {}
+
+// These declarations are the typed, source-visible vocabulary of the meta
+// interpreter. The compiler consumes the marker and executes the operation at
+// expansion time; the functions are never emitted into the runtime program.
+#[comptime] #[meta_proc_intrinsic(program)]
+pub fn program() -> MetaProgram { return 0; }
+#[comptime] #[meta_proc_intrinsic(program_types)]
+pub fn program_types(value: MetaProgram, annotation: str) -> MetaTypes { return 0; }
+#[comptime] #[meta_proc_intrinsic(program_type_count)]
+pub fn program_type_count(value: MetaProgram, annotation: str) -> i64 { return 0; }
+#[comptime] #[meta_proc_intrinsic(program_phase)]
+pub fn program_phase(value: MetaProgram) -> i64 { return 0; }
+#[comptime] #[meta_proc_intrinsic(types_with_annotation)]
+pub fn types_with_annotation(annotation: str) -> MetaTypes { return 0; }
+
+#[comptime] #[meta_proc_intrinsic(class_info)]
+pub fn class_info(value: Type) -> Type { return 0; }
+#[comptime] #[meta_proc_intrinsic(class_name)]
+pub fn class_name(value: Type) -> str { return ""; }
+#[comptime] #[meta_proc_intrinsic(class_fields)]
+pub fn class_fields(value: Type) -> Fields { return 0; }
+#[comptime] #[meta_proc_intrinsic(class_methods)]
+pub fn class_methods(value: Type) -> Methods { return 0; }
+#[comptime] #[meta_proc_intrinsic(class_field_count)]
+pub fn class_field_count(value: Type) -> i64 { return 0; }
+#[comptime] #[meta_proc_intrinsic(fields)]
+pub fn fields(value: Type) -> Fields { return 0; }
+#[comptime] #[meta_proc_intrinsic(methods)]
+pub fn methods(value: Type) -> Methods { return 0; }
+#[comptime] #[meta_proc_intrinsic(field_count)]
+pub fn field_count(value: Type) -> i64 { return 0; }
+#[comptime] #[meta_proc_intrinsic(has_field)]
+pub fn has_field(value: Type, name: str) -> bool { return false; }
+#[comptime] #[meta_proc_intrinsic(target_name)]
+pub fn target_name(value: Type) -> str { return ""; }
+#[comptime] #[meta_proc_intrinsic(target_qualified_name)]
+pub fn target_qualified_name(value: Type) -> str { return ""; }
+#[comptime] #[meta_proc_intrinsic(type_has_annotation)]
+pub fn type_has_annotation(value: Type, name: str) -> bool { return false; }
+#[comptime] #[meta_proc_intrinsic(type_annotation_has_arg)]
+pub fn type_annotation_has_arg(value: Type, name: str, key: str) -> bool { return false; }
+#[comptime] #[meta_proc_intrinsic(require)]
+pub fn require(value: bool, message: str) -> bool { return false; }
+
+#[comptime] #[meta_proc_intrinsic(field_name)]
+pub fn field_name(value: Field) -> str { return ""; }
+#[comptime] #[meta_proc_intrinsic(field_type_ref)]
+pub fn field_type_ref(value: Field) -> MetaTypeRef { return 0; }
+#[comptime] #[meta_proc_intrinsic(field_type_name)]
+pub fn field_type_name(value: Field) -> str { return ""; }
+#[comptime] #[meta_proc_intrinsic(field_type_matches)]
+pub fn field_type_matches(value: Field, target: str) -> bool { return false; }
+#[comptime] #[meta_proc_intrinsic(field_has_default)]
+pub fn field_has_default(value: Field) -> bool { return false; }
+#[comptime] #[meta_proc_intrinsic(field_default)]
+pub fn field_default(value: Field) -> MetaExpr { return 0; }
+
+#[comptime] #[meta_proc_intrinsic(method_name)]
+pub fn method_name(value: Function) -> str { return ""; }
+#[comptime] #[meta_proc_intrinsic(methods_of)]
+pub fn methods_of(value: MetaTypeRef) -> Methods { return 0; }
+#[comptime] #[meta_proc_intrinsic(method_result_type)]
+pub fn method_result_type(value: Function) -> MetaTypeRef { return 0; }
+#[comptime] #[meta_proc_intrinsic(method_parameter_count)]
+pub fn method_parameter_count(value: Function) -> i64 { return 0; }
+#[comptime] #[meta_proc_intrinsic(method_returns_unit)]
+pub fn method_returns_unit(value: Function) -> bool { return false; }
+#[comptime] #[meta_proc_intrinsic(method_has_annotation)]
+pub fn method_has_annotation(value: Function, name: str) -> bool { return false; }
+#[comptime] #[meta_proc_intrinsic(method_annotation_string)]
+pub fn method_annotation_string(value: Function, name: str, index: i64) -> str { return ""; }
+#[comptime] #[meta_proc_intrinsic(method_is_http_handler)]
+pub fn method_is_http_handler(value: Function) -> bool { return false; }
+
+#[comptime] #[meta_proc_intrinsic(type_ref)]
+pub fn type_ref(value: Type) -> MetaTypeRef { return 0; }
+#[comptime] #[meta_proc_intrinsic(type_named)]
+pub fn type_named(value: str) -> MetaTypeRef { return 0; }
+#[comptime] #[meta_proc_intrinsic(type_apply1)]
+pub fn type_apply1(name: str, value: MetaTypeRef) -> MetaTypeRef { return 0; }
+#[comptime] #[meta_proc_intrinsic(type_apply2)]
+pub fn type_apply2(name: str, first: MetaTypeRef, second: MetaTypeRef) -> MetaTypeRef { return 0; }
+#[comptime] #[meta_proc_intrinsic(reference)]
+pub fn reference(value: MetaTypeRef) -> MetaTypeRef { return 0; }
+#[comptime] #[meta_proc_intrinsic(mutable_reference)]
+pub fn mutable_reference(value: MetaTypeRef) -> MetaTypeRef { return 0; }
+#[comptime] #[meta_proc_intrinsic(unit_type)]
+pub fn unit_type() -> MetaTypeRef { return 0; }
+
+#[comptime] #[meta_proc_intrinsic(variable)]
+pub fn variable(name: str) -> MetaExpr { return 0; }
+#[comptime] #[meta_proc_intrinsic(access)]
+pub fn access(value: MetaExpr, name: str) -> MetaExpr { return 0; }
+#[comptime] #[meta_proc_intrinsic(path_expr)]
+pub fn path_expr(value: str) -> MetaExpr { return 0; }
+#[comptime] #[meta_proc_intrinsic(str_expr)]
+pub fn str_expr(value: str) -> MetaExpr { return 0; }
+#[comptime] #[meta_proc_intrinsic(int_expr)]
+pub fn int_expr(value: i64) -> MetaExpr { return 0; }
+#[comptime] #[meta_proc_intrinsic(bool_expr)]
+pub fn bool_expr(value: bool) -> MetaExpr { return 0; }
+#[comptime] #[meta_proc_intrinsic(unit_expr)]
+pub fn unit_expr() -> MetaExpr { return 0; }
+#[comptime] #[meta_proc_intrinsic(call0)]
+pub fn call0(name: str) -> MetaExpr { return 0; }
+#[comptime] #[meta_proc_intrinsic(call)]
+pub fn call(name: str, value: MetaExpr) -> MetaExpr { return 0; }
+#[comptime] #[meta_proc_intrinsic(call2)]
+pub fn call2(name: str, first: MetaExpr, second: MetaExpr) -> MetaExpr { return 0; }
+#[comptime] #[meta_proc_intrinsic(call3)]
+pub fn call3(name: str, first: MetaExpr, second: MetaExpr, third: MetaExpr) -> MetaExpr { return 0; }
+#[comptime] #[meta_proc_intrinsic(call4)]
+pub fn call4(name: str, first: MetaExpr, second: MetaExpr, third: MetaExpr, fourth: MetaExpr) -> MetaExpr { return 0; }
+#[comptime] #[meta_proc_intrinsic(method_call0)]
+pub fn method_call0(value: MetaExpr, name: str) -> MetaExpr { return 0; }
+#[comptime] #[meta_proc_intrinsic(method_call1)]
+pub fn method_call1(value: MetaExpr, name: str, argument: MetaExpr) -> MetaExpr { return 0; }
+#[comptime] #[meta_proc_intrinsic(method_call2)]
+pub fn method_call2(value: MetaExpr, name: str, first: MetaExpr, second: MetaExpr) -> MetaExpr { return 0; }
+#[comptime] #[meta_proc_intrinsic(try_expr)]
+pub fn try_expr(value: MetaExpr) -> MetaExpr { return 0; }
+#[comptime] #[meta_proc_intrinsic(binary)]
+pub fn binary(op: str, first: MetaExpr, second: MetaExpr) -> MetaExpr { return 0; }
+#[comptime] #[meta_proc_intrinsic(sequence)]
+pub fn sequence(first: MetaExpr, second: MetaExpr) -> MetaExpr { return 0; }
+
+#[comptime] #[meta_proc_intrinsic(struct_init)]
+pub fn struct_init(value: Type) -> MetaExpr { return 0; }
+#[comptime] #[meta_proc_intrinsic(init_field)]
+pub fn init_field(value: MetaExpr, name: str, field: MetaExpr) -> MetaExpr { return 0; }
+#[comptime] #[meta_proc_intrinsic(function)]
+pub fn function(name: str, result: MetaTypeRef, body: MetaExpr) -> MetaDecl { return 0; }
+#[comptime] #[meta_proc_intrinsic(parameter)]
+pub fn parameter(value: MetaDecl, name: str, ty: MetaTypeRef) -> MetaDecl { return 0; }
+#[comptime] #[meta_proc_intrinsic(static_method)]
+pub fn static_method(value: MetaDecl) -> MetaDecl { return 0; }
+#[comptime] #[meta_proc_intrinsic(impl_for)]
+pub fn impl_for(value: Type) -> MetaDecl { return 0; }
+#[comptime] #[meta_proc_intrinsic(method)]
+pub fn method(value: MetaDecl, member: MetaDecl) -> MetaDecl { return 0; }
+#[comptime] #[meta_proc_intrinsic(declarations)]
+pub fn declarations() -> MetaDecls { return 0; }
+#[comptime] #[meta_proc_intrinsic(append)]
+pub fn append(value: MetaDecls, member: MetaDecl) -> MetaDecls { return 0; }
+
+#[comptime] #[meta_proc_intrinsic(argument_count)]
+pub fn argument_count(value: MetaArgs) -> i64 { return 0; }
+#[comptime] #[meta_proc_intrinsic(argument)]
+pub fn argument(value: MetaArgs, index: i64) -> str { return ""; }
+#[comptime] #[meta_proc_intrinsic(argument_key)]
+pub fn argument_key(value: MetaArgs, index: i64) -> str { return ""; }
+#[comptime] #[meta_proc_intrinsic(has_arg)]
+pub fn has_arg(value: MetaArgs, key: str) -> bool { return false; }
+#[comptime] #[meta_proc_intrinsic(int_arg)]
+pub fn int_arg(value: MetaArgs, key: str) -> i64 { return 0; }
+#[comptime] #[meta_proc_intrinsic(bool_arg)]
+pub fn bool_arg(value: MetaArgs, key: str) -> bool { return false; }
+#[comptime] #[meta_proc_intrinsic(string_arg)]
+pub fn string_arg(value: MetaArgs, key: str) -> str { return ""; }

@@ -3,6 +3,7 @@
 pub concept StandardCollection<T> = has_method<T,len> && has_method<T,is_empty>;
 
 pub mod core;
+pub mod meta;
 pub mod abi;
 pub mod memory;
 pub mod text;
@@ -11,6 +12,7 @@ pub mod error;
 pub mod iter;
 pub mod io;
 pub mod fs;
+pub mod database;
 pub mod concurrency;
 pub mod serialization;
 pub mod time;

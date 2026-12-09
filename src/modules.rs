@@ -441,6 +441,62 @@ impl Loader {
     }
 }
 
+/// Move standard-library language classes into the implicit root namespace.
+///
+/// `Object` and `Exception` are declared in Nova, but they are available to
+/// every package like Java's `java.lang` roots. Keeping the declarations in
+/// their source files makes their methods, attributes and future metadata
+/// visible to the ordinary compiler pipeline; hoisting only the declarations
+/// avoids creating a second nominal type under `std::...`.
+pub fn promote_builtin_classes(items: &mut Vec<Item>) -> Vec<Item> {
+    fn is_builtin_class(structure: &ast::Struct) -> bool {
+        structure.is_class
+            && structure
+                .attributes
+                .iter()
+                .any(|attribute| {
+                    attribute.name == "builtin"
+                        && attribute.args.len() == 1
+                        && attribute.args[0] == structure.name
+                })
+    }
+
+    fn promote(item: Item, promoted: &mut Vec<Item>) -> Option<Item> {
+        match item {
+            Item::Struct(structure) if is_builtin_class(&structure) => {
+                promoted.push(Item::Struct(structure));
+                None
+            }
+            Item::Namespace { name, mut items } => {
+                visit(&mut items, promoted);
+                Some(Item::Namespace { name, items })
+            }
+            Item::Public(inner) => match *inner {
+                Item::Struct(structure) if is_builtin_class(&structure) => {
+                    promoted.push(Item::Public(Box::new(Item::Struct(structure))));
+                    None
+                }
+                other => promote(other, promoted).map(|item| Item::Public(Box::new(item))),
+            },
+            other => Some(other),
+        }
+    }
+
+    fn visit(items: &mut Vec<Item>, promoted: &mut Vec<Item>) {
+        let mut retained = Vec::with_capacity(items.len());
+        for item in items.drain(..) {
+            if let Some(item) = promote(item, promoted) {
+                retained.push(item);
+            }
+        }
+        *items = retained;
+    }
+
+    let mut promoted = Vec::new();
+    visit(items, &mut promoted);
+    promoted
+}
+
 #[derive(Clone)]
 struct Symbol {
     public: bool,
@@ -1021,6 +1077,19 @@ impl Index {
                     }
                     if let Some(parent) = &mut s.parent {
                         self.ty(parent, scope, &imports)?;
+                    }
+                    for method in &mut s.methods {
+                        self.annotation_names(&mut method.attributes, &imports);
+                        for parameter in &mut method.params {
+                            self.annotation_names(&mut parameter.attributes, &imports);
+                            self.ty(&mut parameter.ty, scope, &imports)?;
+                            if let Some(default) = &mut parameter.default {
+                                self.expr(default, scope, &imports)?;
+                            }
+                        }
+                        self.ty(&mut method.result, scope, &imports)?;
+                        self.stmts(&mut method.body, scope, &imports)?;
+                        self.concept_bounds(&mut method.concept_bounds, scope, &imports)?;
                     }
                     Item::Struct(s)
                 }

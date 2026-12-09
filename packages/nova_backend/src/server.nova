@@ -1,0 +1,107 @@
+use std::core;
+use std::core::types::Size;
+use std::io::writer::Writer;
+use std::memory::raw;
+use std::time::clock::now_micros;
+use std::net::address::{any_local, localhost};
+use std::net::api::server::{accept, bind};
+use std::net::tcp::TcpListener;
+use std::net::traits::{SocketRead, SocketWrite};
+use std::error::result::Result;
+use std::error::error::Error;
+use std::text::string::equals_text;
+use super::config::ServerConfig;
+use super::http::request::HttpRequest;
+use super::http::response::ResponseWriter;
+use super::router::Router;
+
+pub class HttpServer {
+    config: ServerConfig,
+    router: Router
+}
+
+impl HttpServer {
+    pub static fn new(config: ServerConfig, router: Router) -> Self {
+        return new HttpServer { config: config, router: router };
+    }
+
+    fn handle_connection(self: &HttpServer, stream: std::net::tcp::TcpStream, output: &Writer) -> () {
+        let capacity = self.config.request_capacity();
+        let buffer: *mut u8 = unsafe { raw::alloc_elements::<u8>(capacity) };
+        let received: Result<Size,Error> = stream.receive(buffer, capacity - 1);
+        match received {
+            Ok(count) => {
+                let end: *mut u8 = unsafe { raw::element_at::<u8>(buffer, count) };
+                unsafe { *end = 0; }
+                let raw_request: str = unsafe { core::borrow(buffer as Size) };
+                let request = HttpRequest::parse(raw_request);
+                let started_at = if self.config.request_logs_enabled() {
+                    now_micros()
+                } else {
+                    0
+                };
+                let mut writer = ResponseWriter::new(stream);
+                let handled = self.router.dispatch(&request, &mut writer);
+                if !handled && !writer.has_written() {
+                    match writer.not_found() {
+                        Ok(bytes) => {}
+                        Err(error) => {
+                            let message = error.message();
+                            output.write_line(format!("nova backend write error: {message}").as_str());
+                        }
+                    }
+                }
+                if self.config.request_logs_enabled() {
+                    let status = if writer.has_written() {
+                        writer.status_code()
+                    } else if handled {
+                        500
+                    } else {
+                        404
+                    };
+                    let elapsed = now_micros() - started_at;
+                    output.write_line(format!("[INFO] nova.http {} {} -> {} ({}µs)", request.method(), request.path(), status, elapsed).as_str());
+                }
+            }
+            Err(error) => {
+                let message = error.message();
+                output.write_line(format!("nova backend read error: {message}").as_str());
+            }
+        }
+        unsafe { raw::deallocate_bytes(buffer); }
+        return;
+    }
+
+    pub fn start(self: Self) -> i32 {
+        let output = Writer::stdout();
+        if self.config.banner_enabled() {
+            output.write_line(format!("{} listening on http://{}:{} ({} routes)", self.config.name(), self.config.host(), self.config.port(), self.router.count()).as_str());
+        }
+        let address = if equals_text(self.config.host(), "0.0.0.0") {
+            any_local(self.config.port())
+        } else {
+            localhost(self.config.port())
+        };
+        let listener_result: Result<TcpListener,Error> = bind(address);
+        match listener_result {
+            Ok(listener) => {
+                while true {
+                    match accept(&listener) {
+                        Ok(stream) => { self.handle_connection(stream, &output); }
+                        Err(error) => {
+                            let message = error.message();
+                            output.write_line(format!("nova backend accept error: {message}").as_str());
+                            return 1;
+                        }
+                    }
+                }
+            }
+            Err(error) => {
+                let message = error.message();
+                output.write_line(format!("nova backend startup error: {message}").as_str());
+                return 1;
+            }
+        }
+        return 0;
+    }
+}

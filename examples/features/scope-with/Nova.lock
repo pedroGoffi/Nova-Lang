@@ -1,4 +1,4 @@
 # Nova.lock v2 - path dependencies and source snapshots (non-cryptographic)
-scope_with 0.1.0 path=/home/pedro/Desenvolvimento/nova-core-0.7-foundations/examples/features/scope-with hash=600081920298b7a3
-std 0.20.0 builtin hash=dacac3af3a6d48d1
-source /home/pedro/Desenvolvimento/nova-core-0.7-foundations/examples/features/scope-with/src/main.nova hash=600081920298b7a3
+scope_with 0.1.0 path=/home/pedro/Desenvolvimento/nova-core-0.7-foundations/examples/features/scope-with hash=b315b1828bf8deb7
+std 0.20.0 builtin hash=f72ff42888ad2e2d
+source /home/pedro/Desenvolvimento/nova-core-0.7-foundations/examples/features/scope-with/src/main.nova hash=b315b1828bf8deb7

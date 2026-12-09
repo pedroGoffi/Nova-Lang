@@ -2,8 +2,8 @@ use std::collections::vec::Vec;
 use std::core::types::Size;
 use std::text::string::String;
 
-pub struct FileId { pub index: Size }
-pub struct Span { pub file: FileId, pub start: Size, pub end: Size }
+pub class FileId { pub index: Size }
+pub class Span { pub file: FileId, pub start: Size, pub end: Size }
 impl Span {
     static fn new(file: FileId, start: Size, end: Size) -> Self {
         return new Span { file: file, start: start, end: end };
@@ -37,9 +37,10 @@ impl SourceMap {
     static fn new() -> Self { return new SourceMap { files: Vec::new::<SourceFile>() }; }
     fn add(self: &mut SourceMap, name: str, text: str) -> FileId {
         let id = new FileId { index: self.files.len() };
+        let stored_id = new FileId { index: id.index };
         let owned = String::from(text);
         let lines = LineMap::from(&owned);
-        self.files.push(new SourceFile { id: id, name: String::from(name), text: owned, lines: lines });
+        self.files.push(new SourceFile { id: stored_id, name: String::from(name), text: owned, lines: lines });
         return id;
     }
     fn get(self: &SourceMap, id: FileId) -> &SourceFile { return self.files.get_ref(id.index as i64); }

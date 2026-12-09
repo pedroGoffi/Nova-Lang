@@ -1,6 +1,5 @@
 [package]
 name = "math_core"
 version = "0.1.0"
-entry = "src/lib.nova"
 
 [dependencies]

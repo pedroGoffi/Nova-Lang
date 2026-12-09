@@ -6,9 +6,9 @@ pub mod file;
 
 // Common stream entry points. Specialized users can still import the
 // reader/writer modules directly, while ordinary code can use std::io.
-pub fn stdin() -> reader::Reader { return reader::stdin(); }
-pub fn stdout() -> writer::Writer { return writer::stdout(); }
-pub fn stderr() -> writer::Writer { return writer::stderr(); }
+pub fn stdin() -> reader::Reader { return reader::Reader::stdin(); }
+pub fn stdout() -> writer::Writer { return writer::Writer::stdout(); }
+pub fn stderr() -> writer::Writer { return writer::Writer::stderr(); }
 
 // Typed format-macro sink. Kept in the public modular IO namespace so
 // println!/format protocols do not depend on the removed std::old runtime.

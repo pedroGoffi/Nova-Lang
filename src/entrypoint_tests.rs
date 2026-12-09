@@ -38,6 +38,27 @@ fn package_selected_main_is_forwarded_as_a_normal_call() {
 }
 
 #[test]
+fn selected_class_main_can_receive_process_arguments() {
+    let expanded = select(
+        r#"
+        use std::core::args::Args;
+        class Application {
+            static fn main(args: Args) -> i32 { return args.count(); }
+        }
+    "#,
+        "Application::main",
+    )
+    .unwrap();
+    let entry = generated_entry(&expanded);
+    assert_eq!(entry.params.len(), 2);
+    assert!(matches!(
+        &entry.body[0],
+        Stmt::Return(Some(Expr::Call(name, args)))
+            if name == "Application::main" && args.len() == 1
+    ));
+}
+
+#[test]
 fn static_main_is_not_an_entry_point_without_package_selection() {
     let original = program(
         r#"

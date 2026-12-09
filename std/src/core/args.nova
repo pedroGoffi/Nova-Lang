@@ -1,8 +1,12 @@
 // Process arguments exposed by the fixed compiler prelude.
 // The two fields are intentionally C-compatible: the compiler creates Args
 // from the platform argc/argv pair at the generated entrypoint boundary.
-use std::core;
-use std::core::types::Size;
+use std::core::{
+    self,
+    types::{ Size }
+};
+
+use std::iter::traits::Iterator;
 
 #[builtin(args)]
 #[repr(C)]
@@ -44,19 +48,17 @@ impl Args {
     }
 }
 
-// impl ArgsIter {
-//     pub fn has_next(self: &ArgsIter) -> bool { return self.index < self.argc; }
-//     pub fn next(self: &mut ArgsIter) -> str {
-//         let value: str = unsafe { core::borrow(self.argv[self.index] as Size) };
-//         self.index += 1;
-//         return value;
-//     }
-// }
-//
-// impl Iterator for ArgsIter {
-//     type Item = str;
-//     fn has_next(self: &ArgsIter) -> bool { return self.has_next(); }
-//     fn next(self: &mut ArgsIter) -> str { return self.next(); }
-//     fn begin(self: &mut Self) -> str { "" }
-//
-// }
+impl ArgsIter {
+    pub fn has_next(self: &ArgsIter) -> bool { return self.index < self.argc; }
+    pub fn next(self: &mut ArgsIter) -> Option<str> {
+        if self.index >= self.argc { return None; }
+        let value: str = unsafe { core::borrow(self.argv[self.index] as Size) };
+        self.index += 1;
+        return Some(value);
+    }
+}
+
+impl Iterator for ArgsIter {
+    type Item = str;
+    fn next(self: &mut ArgsIter) -> Option<str> { return self.next(); }
+}

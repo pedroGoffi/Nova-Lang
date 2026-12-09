@@ -49,6 +49,13 @@ pub struct Function {
     pub body: Vec<Stmt>,
     pub kind: FunctionKind,
     pub c_variadic: bool,
+    /// Payload type of a native `raises E` function. Native exceptions are
+    /// represented as an outer MIR frame that cleans locals and rethrows to
+    /// the caller when the function has no local catch boundary.
+    pub native_error: Option<TypeId>,
+    /// Scalar compile-time function. Kept in HIR so the lowered evaluator,
+    /// rather than the AST walker, owns constant propagation and execution.
+    pub is_comptime: bool,
 }
 #[derive(Debug, Clone)]
 pub struct Local {
@@ -141,6 +148,15 @@ pub enum ExprKind {
         body: Vec<Stmt>,
         result: Option<LocalId>,
     },
+    /// Native exception boundary. The body runs with an exception frame; a
+    /// longjmp selects the handler and the handler receives its payload via
+    /// the first synthetic local in each handler.
+    TryCatch {
+        body: Vec<Stmt>,
+        body_result: Option<LocalId>,
+        handlers: Vec<ExceptionHandler>,
+        result: Option<LocalId>,
+    },
     Local(LocalId),
     Unary(UnaryOp, Box<Expr>),
     Binary(Box<Expr>, BinaryOp, Box<Expr>),
@@ -194,6 +210,17 @@ pub enum ExprKind {
         value: Box<Expr>,
         trait_key: String,
     },
+    ExceptionThrow(Box<Expr>),
+    ExceptionLeave,
+    ExceptionTake,
+}
+#[derive(Debug, Clone)]
+pub struct ExceptionHandler {
+    /// `None` is a catch-all arm. Typed arms are matched against the concrete
+    /// exception type tag at runtime, including all class descendants.
+    pub catch_type: Option<TypeId>,
+    pub body: Vec<Stmt>,
+    pub result: Option<LocalId>,
 }
 #[derive(Clone)]
 struct Signature {
@@ -733,6 +760,92 @@ impl<'a> Resolver<'a> {
                 (ty, ExprKind::Binary(Box::new(left), *op, Box::new(right)))
             }
             A::Call(name, args) => {
+                if name == "__nova_internal_try_catch" {
+                    let Some(A::Block(body)) = args.first() else {
+                        return Err("malformed native exception catch marker".into());
+                    };
+                    let catch_args = &args[1..];
+                    if catch_args.is_empty() || catch_args.len() % 2 != 0 {
+                        return Err("malformed native exception catch marker".into());
+                    }
+                    let body_expr = self.expr(&A::Block(body.clone()), expected)?;
+                    let body_ty = body_expr.ty;
+                    let ExprKind::Block {
+                        body,
+                        result: body_result,
+                    } = body_expr.kind
+                    else {
+                        return Err("native exception body did not lower to a block".into());
+                    };
+                    let mut handlers = Vec::new();
+                    for pair in catch_args.chunks_exact(2) {
+                        let catch_type = match &pair[0] {
+                            A::Str(_) => None,
+                            A::Cast(inner, ty) => {
+                                if !matches!(inner.as_ref(), A::Str(_)) {
+                                    return Err("malformed typed native catch marker".into());
+                                }
+                                Some(self.types.resolve(ty)?)
+                            }
+                            _ => return Err("malformed native catch marker".into()),
+                        };
+                        let A::Block(handler) = &pair[1] else {
+                            return Err("native exception handler did not lower to a block".into());
+                        };
+                        let handler_expr = self.expr(&A::Block(handler.clone()), Some(body_ty))?;
+                        if handler_expr.ty != body_ty {
+                            return Err("native exception handler has a different result type".into());
+                        }
+                        let ExprKind::Block {
+                            body: handler,
+                            result: handler_result,
+                        } = handler_expr.kind
+                        else {
+                            return Err("native exception handler did not lower to a block".into());
+                        };
+                        handlers.push(ExceptionHandler {
+                            catch_type,
+                            body: handler,
+                            result: handler_result,
+                        });
+                    }
+                    let result = if body_ty == self.types.unit() {
+                        None
+                    } else {
+                        Some(self.fresh_expression_result(body_ty)?)
+                    };
+                    return Ok(Expr {
+                        ty: body_ty,
+                        kind: ExprKind::TryCatch {
+                            body,
+                            body_result,
+                            handlers,
+                            result,
+                        },
+                    });
+                }
+                if name == "__nova_internal_exception_take" {
+                    if !args.is_empty() {
+                        return Err("exception payload access takes no arguments".into());
+                    }
+                    let ty = expected.ok_or_else(|| {
+                        "exception payload type cannot be inferred in this catch block".to_string()
+                    })?;
+                    return Ok(Expr {
+                        ty,
+                        kind: ExprKind::ExceptionTake,
+                    });
+                }
+                if name == "__nova_internal_throw" {
+                    if args.len() != 1 {
+                        return Err("throw expects exactly one exception value".into());
+                    }
+                    let value = self.expr(&args[0], None)?;
+                    return Ok(Expr {
+                        ty: self.types.unit(),
+                        kind: ExprKind::ExceptionThrow(Box::new(value)),
+                    });
+                }
                 if name == "__nova_internal_unsafe_expr" {
                     if args.len() != 1 {
                         return Err("unsafe expression requires one block".into());
@@ -1294,9 +1407,13 @@ impl<'a> Resolver<'a> {
                         value: self.expect(value, ty)?,
                     }
                 }
+                ast::Stmt::FieldSet { index: Some(_), .. } => {
+                    return Err("indexed assignment is only available to AST processors".into())
+                }
                 ast::Stmt::FieldSet {
                     root,
                     field,
+                    index: None,
                     op,
                     value,
                 } => {
@@ -1500,6 +1617,10 @@ impl<'a> Resolver<'a> {
 fn stops_block(stmts: &[Stmt]) -> bool {
     match stmts.last() {
         Some(Stmt::Break | Stmt::Continue | Stmt::Return(_)) => true,
+        Some(Stmt::Expr(Expr {
+            kind: ExprKind::ExceptionThrow(_),
+            ..
+        })) => true,
         Some(Stmt::If {
             then_body,
             else_body: Some(other),
@@ -1511,7 +1632,11 @@ fn stops_block(stmts: &[Stmt]) -> bool {
 }
 fn terminates(stmts: &[Stmt]) -> bool {
     match stmts.last() {
-        Some(Stmt::Return(_)) => true,
+        Some(Stmt::Return(_))
+        | Some(Stmt::Expr(Expr {
+            kind: ExprKind::ExceptionThrow(_),
+            ..
+        })) => true,
         Some(Stmt::If {
             then_body,
             else_body: Some(else_body),
@@ -1648,6 +1773,13 @@ fn lower_impl(
         if let ast::Item::Struct(s) = item {
             let mut derives = HashSet::new();
             for attr in &s.attributes {
+                if attr.name == "builtin"
+                    && s.is_class
+                    && attr.args.len() == 1
+                    && attr.args[0] == s.name
+                {
+                    continue;
+                }
                 if attr.args.is_empty() {
                     return Err(format!(
                         "attribute '{}' needs at least one argument",
@@ -1702,6 +1834,29 @@ fn lower_impl(
             }
             types.structs[id].fields = fields;
         }
+    }
+    // Surface lowering flattens inherited fields into each concrete class so
+    // the existing ABI stays stable, but it preserves the parent declaration
+    // for runtime exception matching. Resolve that relation after every
+    // struct name has been interned.
+    for item in &program.items {
+        let ast::Item::Struct(s) = item else {
+            continue;
+        };
+        let Some(parent) = &s.parent else {
+            continue;
+        };
+        if !s.is_class {
+            return Err(format!("only classes may extend '{}'", s.name));
+        }
+        let parent_ty = types.resolve(parent)?;
+        let TypeKind::Struct(parent_id) = types.kind(parent_ty) else {
+            return Err(format!("class '{}' must extend another class", s.name));
+        };
+        if !types.structs[parent_id].is_class {
+            return Err(format!("class '{}' must extend another class", s.name));
+        }
+        types.structs[struct_ids[&s.name]].parent = Some(parent_id);
     }
     // `#[repr(C)]` is a real layout promise, not a decorative attribute.
     // Reject fields whose representation cannot be described by the C ABI.
@@ -1796,7 +1951,14 @@ fn lower_impl(
     let mut signatures = HashMap::<String, Signature>::new();
     for item in &program.items {
         let (name, params, result) = match item {
-            ast::Item::Function(f) => (&f.name, &f.params, &f.result),
+            ast::Item::Function(f) => match &f.result {
+                ast::TypeRef::Applied(name, args)
+                    if name == "__nova_native_raises" && args.len() == 2 =>
+                {
+                    (&f.name, &f.params, &args[0])
+                }
+                _ => (&f.name, &f.params, &f.result),
+            },
             ast::Item::Extern(f) => (&f.name, &f.params, &f.result),
             _ => continue,
         };
@@ -2044,7 +2206,7 @@ fn lower_impl(
     }
     let mut functions = vec![None; signatures.len()];
     for item in &program.items {
-        let (name, params, body, kind) = match item {
+        let (name, params, body, kind, is_comptime, native_error_ref) = match item {
             ast::Item::Function(f) => (
                 &f.name,
                 &f.params,
@@ -2085,6 +2247,12 @@ fn lower_impl(
                 } else {
                     FunctionKind::Defined
                 },
+                f.attributes.iter().any(|attr| attr.name == "comptime"),
+                match &f.result {
+                    ast::TypeRef::Applied(name, args)
+                        if name == "__nova_native_raises" && args.len() == 2 => Some(&args[1]),
+                    _ => None,
+                },
             ),
             ast::Item::Extern(f) => (
                 &f.name,
@@ -2093,10 +2261,15 @@ fn lower_impl(
                 crate::intrinsics::Intrinsic::from_name(&f.name)
                     .map(FunctionKind::CompilerIntrinsic)
                     .unwrap_or(FunctionKind::External),
+                false,
+                None,
             ),
             _ => continue,
         };
         let signature = &signatures[name];
+        let native_error = native_error_ref
+            .map(|error| types.resolve(error))
+            .transpose()?;
         let lowered = (|| -> Result<Function, String> {
             let unit_type = types.unit();
             let mut resolver = Resolver::new(&signatures, &mut types, signature.result);
@@ -2142,6 +2315,8 @@ fn lower_impl(
                 body,
                 kind,
                 c_variadic: signature.c_variadic,
+                native_error,
+                is_comptime,
             })
         })();
         match lowered {
@@ -2322,6 +2497,8 @@ fn lower_impl(
             body,
             kind: FunctionKind::Defined,
             c_variadic: false,
+            native_error: None,
+            is_comptime: false,
         });
     }
     for (sid, s) in types.structs.iter().enumerate() {
@@ -2342,6 +2519,8 @@ fn lower_impl(
             body: vec![],
             kind: FunctionKind::JsonWriter(sid),
             c_variadic: false,
+            native_error: None,
+            is_comptime: false,
         });
     }
     for (sid, s) in types.structs.iter().enumerate() {
@@ -2362,6 +2541,8 @@ fn lower_impl(
             body: vec![],
             kind: FunctionKind::JsonToString(sid),
             c_variadic: false,
+            native_error: None,
+            is_comptime: false,
         });
     }
     for (sid, s) in types.structs.iter().enumerate() {
@@ -2382,6 +2563,8 @@ fn lower_impl(
             body: vec![],
             kind: FunctionKind::JsonReader(sid),
             c_variadic: false,
+            native_error: None,
+            is_comptime: false,
         });
     }
     let functions = functions

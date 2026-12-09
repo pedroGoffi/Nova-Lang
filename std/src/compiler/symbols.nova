@@ -5,15 +5,15 @@ use std::core::types::Size;
 use std::text::interner::{InternId,StringInterner};
 use std::text::string::String;
 
-pub struct Symbol { pub index: Size }
-pub struct TypeId { pub index: Size }
-pub struct Module { pub name: InternId, pub parent: Size }
-pub struct Package { pub name: InternId, pub root: Size }
+pub class Symbol { pub index: Size }
+pub class TypeId { pub index: Size }
+pub class Module { pub name: InternId, pub parent: Size }
+pub class Package { pub name: InternId, pub root: Size }
 
 pub class Scope { names: HashMap<String,Size>, pub parent: Size }
 impl Scope {
     static fn new(parent: Size) -> Self { return new Scope { names: HashMap::new::<String,Size>(), parent: parent }; }
-    fn define(self: &mut Scope, name: str, symbol: Symbol) -> bool { return self.names.insert(String::from(name), symbol.index); }
+    fn define(self: &mut Scope, name: str, symbol: &Symbol) -> bool { return self.names.insert(String::from(name), symbol.index); }
     fn resolve(self: &Scope, name: str) -> Option<Symbol> {
         let key = String::from(name);
         match self.names.get(&key) {
@@ -31,7 +31,7 @@ impl SymbolTable {
         let interned = self.names.intern(name); let symbol = new Symbol { index: self.symbols.len() };
         self.symbols.push(interned);
         let target_scope = self.scopes.get_mut(scope_id as i64);
-        target_scope.define(name, symbol);
+        target_scope.define(name, &symbol);
         return symbol;
     }
 }

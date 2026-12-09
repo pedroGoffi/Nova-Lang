@@ -3,7 +3,7 @@ use super::source::Span;
 
 // `kind` is intentionally numeric: each consumer defines its own token enum
 // without coupling this foundation package to a particular grammar.
-pub struct Token {
+pub class Token {
     pub kind: u32,
     pub lexeme: String,
     pub span: Span

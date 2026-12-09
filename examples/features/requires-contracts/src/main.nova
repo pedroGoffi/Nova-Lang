@@ -12,6 +12,8 @@ fn add<T: Addable>(left: T, right: T) -> T {
 
 static_assert(Addable<i32>);
 
-fn main() -> i32 {
+class Application {
+    static fn main() -> i32 {
     return add::<i32>(20, 22) - 42;
+}
 }

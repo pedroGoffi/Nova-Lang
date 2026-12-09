@@ -2,7 +2,7 @@ use std::core::types::Size;
 
 // Lines and columns are zero-based. Offset and column are UTF-8 byte offsets,
 // making spans stable and cheap to slice while decoding remains a lexer policy.
-pub struct SourceLocation {
+pub class SourceLocation {
     pub offset: Size,
     pub line: Size,
     pub column: Size
@@ -14,7 +14,7 @@ impl SourceLocation {
     }
 }
 
-pub struct Span {
+pub class Span {
     pub start: SourceLocation,
     pub end: SourceLocation
 }

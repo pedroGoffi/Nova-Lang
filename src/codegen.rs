@@ -49,6 +49,7 @@ struct Emitter<'a> {
     next: usize,
     lines: Vec<String>,
     needs_trap: bool,
+    needs_exceptions: bool,
 }
 fn dyn_name_part(value: &str) -> String {
     value.replace("::", "__")
@@ -204,6 +205,189 @@ impl<'a> Emitter<'a> {
     fn value(&mut self, rv: &Rvalue, target: Option<TypeId>) -> Option<String> {
         match rv {
             Rvalue::Use(op) => Some(self.operand(op)),
+            Rvalue::ExceptionEnter => {
+                self.needs_exceptions = true;
+                let frame = self.temp();
+                self.lines.push(format!(
+                    "  {frame} = alloca [66 x i64], align 16"
+                ));
+                let previous = self.temp();
+                self.lines.push(format!(
+                    "  {previous} = load ptr, ptr @__nova_exception_top"
+                ));
+                self.lines
+                    .push(format!("  store ptr {previous}, ptr {frame}"));
+                self.lines
+                    .push(format!("  store ptr {frame}, ptr @__nova_exception_top"));
+                let buffer = self.temp();
+                self.lines.push(format!(
+                    "  {buffer} = getelementptr [66 x i64], ptr {frame}, i64 0, i64 2"
+                ));
+                let result = self.temp();
+                self.lines.push(format!(
+                    "  {result} = call i32 @setjmp(ptr {buffer})"
+                ));
+                Some(result)
+            }
+            Rvalue::ExceptionLeave => {
+                self.needs_exceptions = true;
+                let frame = self.temp();
+                self.lines.push(format!(
+                    "  {frame} = load ptr, ptr @__nova_exception_top"
+                ));
+                let previous = self.temp();
+                self.lines
+                    .push(format!("  {previous} = load ptr, ptr {frame}"));
+                self.lines.push(format!(
+                    "  store ptr {previous}, ptr @__nova_exception_top"
+                ));
+                None
+            }
+            Rvalue::ExceptionTake(exception_type) => {
+                self.needs_exceptions = true;
+                let frame = self.temp();
+                self.lines.push(format!(
+                    "  {frame} = load ptr, ptr @__nova_exception_top"
+                ));
+                let payload_slot = self.temp();
+                self.lines.push(format!(
+                    "  {payload_slot} = getelementptr i64, ptr {frame}, i64 1"
+                ));
+                let payload = self.temp();
+                self.lines.push(format!(
+                    "  {payload} = load ptr, ptr {payload_slot}"
+                ));
+                if *exception_type == self.program.types.unit() {
+                    self.lines
+                        .push(format!("  call void @free(ptr {payload})"));
+                    return None;
+                }
+                let data = self.temp();
+                self.lines.push(format!(
+                    "  {data} = getelementptr i8, ptr {payload}, i64 8"
+                ));
+                let result = self.temp();
+                self.lines.push(format!(
+                    "  {result} = load {}, ptr {data}",
+                    self.ty(target.unwrap_or(*exception_type))
+                ));
+                self.lines
+                    .push(format!("  call void @free(ptr {payload})"));
+                Some(result)
+            }
+            Rvalue::ExceptionMatches(target) => {
+                self.needs_exceptions = true;
+                let frame = self.temp();
+                self.lines.push(format!(
+                    "  {frame} = load ptr, ptr @__nova_exception_top"
+                ));
+                let payload_slot = self.temp();
+                self.lines.push(format!(
+                    "  {payload_slot} = getelementptr i64, ptr {frame}, i64 1"
+                ));
+                let payload = self.temp();
+                self.lines.push(format!(
+                    "  {payload} = load ptr, ptr {payload_slot}"
+                ));
+                let tag_slot = self.temp();
+                self.lines.push(format!(
+                    "  {tag_slot} = getelementptr i64, ptr {payload}, i64 0"
+                ));
+                let actual = self.temp();
+                self.lines
+                    .push(format!("  {actual} = load i64, ptr {tag_slot}"));
+                let accepted = self.program.types.exception_type_ids(*target);
+                let Some(first) = accepted.first() else {
+                    return Some("0".into());
+                };
+                let mut matched = self.temp();
+                self.lines.push(format!(
+                    "  {matched} = icmp eq i64 {actual}, {}",
+                    *first as i64
+                ));
+                for accepted in accepted.iter().skip(1) {
+                    let comparison = self.temp();
+                    self.lines.push(format!(
+                        "  {comparison} = icmp eq i64 {actual}, {}",
+                        *accepted as i64
+                    ));
+                    let combined = self.temp();
+                    self.lines.push(format!(
+                        "  {combined} = or i1 {matched}, {comparison}"
+                    ));
+                    matched = combined;
+                }
+                Some(matched)
+            }
+            Rvalue::ExceptionCapture(_) => {
+                self.needs_exceptions = true;
+                let frame = self.temp();
+                self.lines.push(format!(
+                    "  {frame} = load ptr, ptr @__nova_exception_top"
+                ));
+                let payload_slot = self.temp();
+                self.lines.push(format!(
+                    "  {payload_slot} = getelementptr i64, ptr {frame}, i64 1"
+                ));
+                let payload = self.temp();
+                self.lines.push(format!(
+                    "  {payload} = load ptr, ptr {payload_slot}"
+                ));
+                Some(payload)
+            }
+            Rvalue::ExceptionRethrow(payload) => {
+                self.needs_exceptions = true;
+                let payload = self.operand(payload);
+                self.lines.push(format!(
+                    "  call void @__nova_exception_raise(ptr {payload})"
+                ));
+                None
+            }
+            Rvalue::ExceptionThrow(value) => {
+                self.needs_exceptions = true;
+                let exception_type = self.operand_ty(value);
+                let payload = self.temp();
+                if exception_type == self.program.types.unit() {
+                    self.lines
+                        .push(format!("  {payload} = call ptr @malloc(i64 8)"));
+                } else {
+                    let data_end = self.temp();
+                    self.lines.push(format!(
+                        "  {data_end} = getelementptr {}, ptr null, i64 1",
+                        self.ty(exception_type)
+                    ));
+                    let data_size = self.temp();
+                    self.lines.push(format!(
+                        "  {data_size} = ptrtoint ptr {data_end} to i64"
+                    ));
+                    let payload_size = self.temp();
+                    self.lines.push(format!(
+                        "  {payload_size} = add i64 {data_size}, 8"
+                    ));
+                    self.lines.push(format!(
+                        "  {payload} = call ptr @malloc(i64 {payload_size})"
+                    ));
+                }
+                self.lines.push(format!(
+                    "  store i64 {}, ptr {payload}",
+                    exception_type as i64
+                ));
+                if exception_type != self.program.types.unit() {
+                    let data = self.temp();
+                    self.lines.push(format!(
+                        "  {data} = getelementptr i8, ptr {payload}, i64 8"
+                    ));
+                    let value = self.operand(value);
+                    self.lines.push(format!(
+                        "  store {} {value}, ptr {data}",
+                        self.ty(exception_type),
+                    ));
+                }
+                self.lines.push(format!(
+                    "  call void @__nova_exception_raise(ptr {payload})"
+                ));
+                None
+            }
             Rvalue::DynObjectRef(value, trait_name) => {
                 let source = self.operand_ty(value);
                 let concrete = match self.program.types.kind(source) {
@@ -1167,7 +1351,7 @@ impl<'a> Emitter<'a> {
             Terminator::Unreachable => self.lines.push("  unreachable".into()),
         }
     }
-    fn emit(mut self) -> (String, bool) {
+    fn emit(mut self) -> (String, bool, bool) {
         let f = self.func;
         let params = f
             .params
@@ -1200,7 +1384,7 @@ impl<'a> Emitter<'a> {
             output.push('\n');
         }
         output.push_str("}\n\n");
-        (output, self.needs_trap)
+        (output, self.needs_trap, self.needs_exceptions)
     }
 }
 fn json_escape_helper(pool: &mut Strings) -> String {
@@ -1676,7 +1860,14 @@ fn reachable_functions(program: &mir::Program) -> std::collections::HashSet<usiz
                     | mir::Rvalue::AddressOf(_)
                     | mir::Rvalue::Deref(_)
                     | mir::Rvalue::DynObjectRef(_, _)
-                    | mir::Rvalue::Cast(_, _) => None,
+                    | mir::Rvalue::Cast(_, _)
+                    | mir::Rvalue::ExceptionEnter
+                    | mir::Rvalue::ExceptionLeave
+                    | mir::Rvalue::ExceptionTake(_)
+                    | mir::Rvalue::ExceptionMatches(_)
+                    | mir::Rvalue::ExceptionCapture(_)
+                    | mir::Rvalue::ExceptionRethrow(_)
+                    | mir::Rvalue::ExceptionThrow(_) => None,
                 };
                 if let Some(target) = dependency {
                     if live.insert(target) {
@@ -1689,10 +1880,12 @@ fn reachable_functions(program: &mir::Program) -> std::collections::HashSet<usiz
         // adapter calls the generated body by symbol name rather than through
         // an MIR Call edge.
         if crate::coroutine_codegen::is_factory(program, &function.name) {
-            let body = function
-                .name
-                .strip_prefix("__nova_make_")
-                .map(|name| format!("__nova_body_{name}"));
+            // Dependency/std functions carry a namespace prefix, e.g.
+            // `std__database__postgres____nova_make_query`; preserve that
+            // prefix when recovering the corresponding body symbol.
+            let body = function.name.split_once("__nova_make_").map(|(prefix, name)| {
+                format!("{prefix}__nova_body_{name}")
+            });
             if let Some(body) = body.and_then(|name| by_name.get(name.as_str()).copied()) {
                 if live.insert(body) {
                     work.push(body);
@@ -1795,6 +1988,7 @@ fn generate_impl(
     let mut functions = String::new();
     let mut global_storage = String::new();
     let mut need_trap = false;
+    let mut needs_exceptions = false;
     // Dependencies may import the same built-in STD under distinct Nova names
     // (e.g. std__string and nexo__std__string). After ABI mapping, both
     // resolve to one C symbol. LLVM allows only one extern declaration per
@@ -1894,10 +2088,12 @@ fn generate_impl(
                     next: 0,
                     lines: Vec::new(),
                     needs_trap: false,
+                    needs_exceptions: false,
                 };
-                let (body, trap) = emitter.emit();
+                let (body, trap, exceptions) = emitter.emit();
                 functions.push_str(&body);
                 need_trap |= trap;
+                needs_exceptions |= exceptions;
             }
             FunctionKind::GlobalGet { mutable } => {
                 let key = f
@@ -1913,11 +2109,13 @@ fn generate_impl(
                     next: 0,
                     lines: Vec::new(),
                     needs_trap: false,
+                    needs_exceptions: false,
                 };
-                let (body, trap) = emitter.emit();
+                let (body, trap, exceptions) = emitter.emit();
                 functions.push_str(&body);
                 functions.push_str(&global_getter(program, f, mutable));
                 need_trap |= trap;
+                needs_exceptions |= exceptions;
             }
             FunctionKind::GlobalSet => functions.push_str(&global_setter(program, f)),
             FunctionKind::JsonWriter(id) => functions.push_str(&serializer(program, id, &mut pool)),
@@ -1967,7 +2165,15 @@ fn generate_impl(
             }
         }
     }
-    for function in &program.functions {
+    // Compiler intrinsic declarations must follow the same liveness filter as
+    // the LLVM-intrinsic declarations above. Otherwise a dead HeapFree
+    // intrinsic can reintroduce `free` after the exception runtime already
+    // emitted it, producing invalid LLVM with duplicate declarations.
+    let mut compiler_intrinsic_declarations_seen = std::collections::HashSet::new();
+    for (id, function) in program.functions.iter().enumerate() {
+        if !emit(id) {
+            continue;
+        }
         let declaration = match function.kind {
             FunctionKind::CompilerIntrinsic(crate::intrinsics::Intrinsic::CopyBytes) =>
                 Some("declare void @llvm.memcpy.p0.p0.i64(ptr, ptr, i64, i1)\n"),
@@ -1992,6 +2198,16 @@ fn generate_impl(
             _ => None,
         };
         if let Some(declaration) = declaration {
+            let c_symbol = declaration
+                .split_once('@')
+                .and_then(|(_, tail)| tail.split_once('('))
+                .map(|(name, _)| name);
+            if c_symbol.is_some_and(|name| {
+                external_abi.contains_key(name)
+                    || !compiler_intrinsic_declarations_seen.insert(name.to_owned())
+            }) {
+                continue;
+            }
             llvm_builtin_decls.push_str(declaration);
         }
     }
@@ -2001,6 +2217,52 @@ fn generate_impl(
     out.push_str(&dyn_vtables(program));
     out.push_str(&global_storage);
     out.push_str(&pool.definitions());
+    if needs_exceptions {
+        let has_heap_free = program.functions.iter().enumerate().any(|(id, function)| {
+            emit(id)
+                && matches!(
+                    function.kind,
+                    FunctionKind::CompilerIntrinsic(crate::intrinsics::Intrinsic::HeapFree)
+                )
+        });
+        let mut exception_runtime = String::from(
+            "@__nova_exception_top = thread_local global ptr null\n\
+             declare i32 @setjmp(ptr) #0\n\
+             declare void @longjmp(ptr, i32)\n",
+        );
+        if !external_abi.contains_key("malloc") {
+            exception_runtime.push_str("declare ptr @malloc(i64)\n");
+        }
+        if !external_abi.contains_key("free") && !has_heap_free {
+            exception_runtime.push_str("declare void @free(ptr)\n");
+        }
+        exception_runtime.push_str(
+            "declare void @abort()\n\
+             define private void @__nova_exception_raise(ptr %payload) {\n\
+             entry:\n\
+               %top = load ptr, ptr @__nova_exception_top\n\
+               %missing = icmp eq ptr %top, null\n\
+               br i1 %missing, label %uncaught, label %store\n\
+             uncaught:\n\
+               call void @abort()\n\
+               unreachable\n\
+             store:\n\
+               %payload_slot = getelementptr i64, ptr %top, i64 1\n\
+               store ptr %payload, ptr %payload_slot\n\
+               %buffer = getelementptr i64, ptr %top, i64 2\n\
+               call void @longjmp(ptr %buffer, i32 1)\n\
+               unreachable\n\
+             }\n\
+             attributes #0 = { returns_twice }\n\n",
+        );
+        // The frame is kept in the Nova function's stack. `setjmp` must run
+        // in that same frame; only the payload store/longjmp is factored into
+        // this tiny private helper. Slot 0 is the previous frame, slot 1 is
+        // the heap payload pointer and the remaining slots hold the platform
+        // jump buffer (with generous room for glibc and musl). Heap payloads
+        // remain valid when longjmp crosses the throwing function's stack.
+        out.push_str(&exception_runtime);
+    }
     out.push_str(&llvm_builtin_decls);
     let has_c_symbol = |symbol: &str| {
         program.functions.iter().enumerate().any(|(id, f)| {

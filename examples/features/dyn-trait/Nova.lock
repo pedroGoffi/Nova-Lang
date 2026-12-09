@@ -1,4 +1,4 @@
 # Nova.lock v2 - path dependencies and source snapshots (non-cryptographic)
-dyn_trait 0.1.0 path=/home/pedro/Desenvolvimento/nova-core-0.7-foundations/examples/features/dyn-trait hash=7fe131d7d79cde2b
-std 0.20.0 builtin hash=6c7e7ca20a6b34c3
-source /home/pedro/Desenvolvimento/nova-core-0.7-foundations/examples/features/dyn-trait/src/main.nova hash=7fe131d7d79cde2b
+dyn_trait 0.1.0 path=/home/pedro/Desenvolvimento/nova-core-0.7-foundations/examples/features/dyn-trait hash=1796da68c608298f
+std 0.20.0 builtin hash=f72ff42888ad2e2d
+source /home/pedro/Desenvolvimento/nova-core-0.7-foundations/examples/features/dyn-trait/src/main.nova hash=1796da68c608298f

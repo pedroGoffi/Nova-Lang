@@ -41,7 +41,25 @@ struct Scope {
     namespace: String,
     subst: HashMap<String, TypeRef>,
     returns: TypeRef,
+    /// Error payload for a native `raises E` function.
+    native_error: Option<TypeRef>,
+    /// Number of active `try { ... } catch ...` bodies while type-checking.
+    /// A native call may be propagated either through this local boundary or
+    /// through the enclosing function's `raises` contract.
+    native_catch_depth: usize,
     constructor_base: Option<TypeRef>,
+}
+
+fn native_raises_parts(ty: &TypeRef) -> Option<(&TypeRef, &TypeRef)> {
+    match ty {
+        TypeRef::Applied(name, args) if name == "__nova_native_raises" => {
+            let [result, error] = args.as_slice() else {
+                return None;
+            };
+            Some((result, error))
+        }
+        _ => None,
+    }
 }
 
 pub fn lower(input: &ast::Program) -> Result<ast::Program, String> {
@@ -68,6 +86,74 @@ pub fn lower_with_helpers_all_errors(
         }
     })
 }
+
+fn root_struct_exists(items: &[Item], name: &str) -> bool {
+    items.iter().any(|item| match item {
+        Item::Struct(structure) => structure.name == name,
+        Item::Public(inner) => matches!(inner.as_ref(), Item::Struct(structure) if structure.name == name),
+        _ => false,
+    })
+}
+
+fn builtin_class(name: &str, parent: Option<TypeRef>) -> Item {
+    Item::Struct(ast::Struct {
+        name: name.into(),
+        generics: vec![],
+        concept_bounds: vec![],
+        fields: vec![],
+        methods: vec![],
+        attributes: vec![ast::Attribute {
+            name: "builtin".into(),
+            args: vec![name.into()],
+        }],
+        is_class: true,
+        parent,
+    })
+}
+
+fn inject_builtin_classes(program: &mut ast::Program) {
+    let mut builtins = Vec::new();
+    if !root_struct_exists(&program.items, "Object") {
+        builtins.push(builtin_class("Object", None));
+    }
+    if !root_struct_exists(&program.items, "Exception") {
+        builtins.push(builtin_class(
+            "Exception",
+            Some(TypeRef::Named("Object".into())),
+        ));
+    }
+    if !builtins.is_empty() {
+        builtins.append(&mut program.items);
+        program.items = builtins;
+    }
+}
+
+fn normalize_class_hierarchy(items: &mut [Item]) {
+    for item in items {
+        match item {
+            Item::Namespace { items, .. } => normalize_class_hierarchy(items),
+            Item::Public(inner) => normalize_class_hierarchy(std::slice::from_mut(inner.as_mut())),
+            Item::Struct(structure)
+                if structure.is_class
+                    && structure.name != "Object"
+                    // C ABI classes are foreign-layout declarations. They
+                    // remain class declarations, but cannot receive the
+                    // flattened Nova Object prefix without breaking their
+                    // published layout.
+                    && !structure.attributes.iter().any(|attribute| {
+                        attribute.name == "repr"
+                            && attribute.args.len() == 1
+                            && attribute.args[0] == "C"
+                    })
+                    && structure.parent.is_none() =>
+            {
+                structure.parent = Some(TypeRef::Named("Object".into()));
+            }
+            _ => {}
+        }
+    }
+}
+
 fn lower_impl(
     input: &ast::Program,
     helper_mode: crate::compile_helpers::HelperMode,
@@ -101,7 +187,12 @@ fn lower_impl(
     let expanded = crate::iterators::desugar(&expanded);
     let expanded = crate::type_features::lower(&expanded)?;
     let expanded = crate::lambdas::lift(expanded)?;
-    let expanded = crate::coroutines::desugar(&expanded)?;
+    let mut expanded = crate::coroutines::desugar(&expanded)?;
+    // The standard library normally supplies these root classes as ordinary
+    // Nova AST declarations. Keep a fallback for compiler/unit-test callers
+    // that lower a standalone AST without loading the embedded std package.
+    inject_builtin_classes(&mut expanded);
+    normalize_class_hierarchy(&mut expanded.items);
     engine.collect(&expanded.items, "")?;
     engine.prepare_inheritance()?;
     let concrete = engine
@@ -1387,12 +1478,30 @@ impl Engine {
                     }
                     check_params(&s.generics)?;
                     self.structs.insert(
-                        name,
+                        name.clone(),
                         StructDef {
                             decl: s.clone(),
                             namespace: ns.into(),
                         },
                     );
+                    if !s.methods.is_empty() {
+                        let target = if s.generics.is_empty() {
+                            TypeRef::Named(s.name.clone())
+                        } else {
+                            TypeRef::Applied(
+                                s.name.clone(),
+                                s.generics.iter().cloned().map(TypeRef::Named).collect(),
+                            )
+                        };
+                        let direct_impl = Item::Impl(ast::Impl {
+                            generics: s.generics.clone(),
+                            trait_name: None,
+                            target,
+                            associated_types: vec![],
+                            methods: s.methods.clone(),
+                        });
+                        self.collect(std::slice::from_ref(&direct_impl), ns)?;
+                    }
                 }
                 Item::Enum(e) => {
                     let name = join(ns, &e.name);
@@ -1654,6 +1763,22 @@ impl Engine {
         {
             return normalized;
         }
+        // Static calls use the imported owner spelling (`Range::new`,
+        // `Vec::new`) even though the function table stores the canonical
+        // module path (`std::iter::range::Range::new`). Resolve that owner
+        // before falling back to namespace-relative lookup.
+        if let Some((owner, method)) = name.rsplit_once("::") {
+            if let Some(imported) = self.imports.iter().rev().find_map(|(scope, path)| {
+                let visible = scope == ns
+                    || (!scope.is_empty() && ns.starts_with(&format!("{scope}::")));
+                (visible && path.rsplit("::").next() == Some(owner)).then(|| path.clone())
+            }) {
+                let candidate = format!("{imported}::{method}");
+                if self.funcs.contains_key(&candidate) || self.externs.contains_key(&candidate) {
+                    return candidate;
+                }
+            }
+        }
         if ns.is_empty() {
             return name.into();
         }
@@ -1704,6 +1829,101 @@ impl Engine {
         }
         name.into()
     }
+
+    fn source_struct_for(&self, ty: &TypeRef) -> Option<String> {
+        let TypeRef::Named(name) = ty else {
+            return None;
+        };
+        if self.structs.contains_key(name) {
+            return Some(name.clone());
+        }
+        self.structs.keys().find_map(|source| {
+            let mangled = ident(source);
+            (name == &mangled || name.starts_with(&format!("{mangled}__")))
+                .then(|| source.clone())
+        })
+    }
+
+    fn is_class_type(&self, ty: &TypeRef) -> bool {
+        self.source_struct_for(ty)
+            .and_then(|source| self.structs.get(&source))
+            .is_some_and(|definition| definition.decl.is_class)
+    }
+
+    /// Class inheritance is represented by the existing flattened prefix
+    /// layout. This relation is therefore a compile-time relation used by
+    /// `raises`/`catch`; no second runtime vtable or exception hierarchy is
+    /// introduced just for matching.
+    fn is_subtype(
+        &mut self,
+        actual: &TypeRef,
+        target: &TypeRef,
+        namespace: &str,
+    ) -> Result<bool, String> {
+        let actual = self.resolved_type(actual, namespace, &HashMap::new())?;
+        let target = self.resolved_type(target, namespace, &HashMap::new())?;
+        if actual == target {
+            return Ok(true);
+        }
+        let mut current = actual;
+        let mut visited = HashSet::new();
+        loop {
+            let TypeRef::Named(current_name) = &current else {
+                return Ok(false);
+            };
+            let Some(source) = self.source_struct_for(&current) else {
+                return Ok(false);
+            };
+            if !visited.insert(source.clone()) {
+                return Err(format!("cyclic class inheritance involving '{source}'"));
+            }
+            let definition = self
+                .structs
+                .get(&source)
+                .cloned()
+                .ok_or_else(|| format!("unknown class '{source}'"))?;
+            let Some(parent) = definition.decl.parent else {
+                return Ok(false);
+            };
+            let instance_args = self
+                .instance_args
+                .get(current_name)
+                .cloned()
+                .unwrap_or_default();
+            let substitutions = definition
+                .decl
+                .generics
+                .iter()
+                .cloned()
+                .zip(instance_args)
+                .collect::<HashMap<_, _>>();
+            current = self.resolved_type(
+                &substitute(&parent, &substitutions),
+                &definition.namespace,
+                &substitutions,
+            )?;
+            if current == target {
+                return Ok(true);
+            }
+        }
+    }
+
+    fn validate_native_error_type(
+        &mut self,
+        error: &TypeRef,
+        namespace: &str,
+        function: &str,
+    ) -> Result<(), String> {
+        let exception = TypeRef::Named("Exception".into());
+        if !self.is_class_type(error) || !self.is_subtype(error, &exception, namespace)? {
+            return Err(format!(
+                "function '{function}' uses `raises {}` but native errors must be classes extending Exception",
+                display_type(error)
+            ));
+        }
+        Ok(())
+    }
+
     // Resolve `T::method(...)` after function monomorphization has bound T to
     // a concrete type. Ordinary path qualification cannot find a declaration
     // named literally `T::method`, and a mangled concrete type such as
@@ -2121,6 +2341,7 @@ impl Engine {
             .insert(concrete.clone(), TypeRef::Named(concrete.clone()));
         self.instance_args.insert(concrete.clone(), args.to_vec());
         let mut concrete_fields = Vec::<ast::Field>::new();
+        let mut concrete_parent = None;
         if is_enum {
             let variants = self.enums[name].decl.variants.clone();
             concrete_fields.push(ast::Field {
@@ -2164,6 +2385,7 @@ impl Engine {
                 let TypeRef::Named(base_name) = base_ty else {
                     return Err("internal base specialization error".into());
                 };
+                concrete_parent = Some(TypeRef::Named(base_name.clone()));
                 let inherited = self
                     .concrete_fields
                     .get(&base_name)
@@ -2230,10 +2452,19 @@ impl Engine {
             generics: vec![],
             concept_bounds: vec![],
             fields: concrete_fields.clone(),
+            methods: vec![],
             attributes: {
                 let mut lowered_attributes = attributes
                     .iter()
-                    .filter(|attribute| attribute.name == "repr")
+                    .filter(|attribute| {
+                        attribute.name == "repr"
+                            || (attribute.name == "builtin"
+                                && attribute.args.len() == 1
+                                && self.structs.get(name).is_some_and(|definition| {
+                                    definition.decl.is_class
+                                        && attribute.args[0] == definition.decl.name
+                                }))
+                    })
                     .cloned()
                     .collect::<Vec<_>>();
                 if !emits.is_empty() {
@@ -2249,7 +2480,10 @@ impl Engine {
                 .get(name)
                 .map(|s| s.decl.is_class)
                 .unwrap_or(false),
-            parent: None,
+            // Keep the hierarchy metadata after flattening the storage
+            // prefix. HIR ignores this for field layout, while native
+            // exception matching uses it to recognize derived payloads.
+            parent: concrete_parent,
         }));
         let name_ty = TypeRef::Named(concrete.clone());
         if self.defaultable.contains(&concrete) {
@@ -2518,10 +2752,30 @@ impl Engine {
                 args.len()
             ));
         }
-        let subst = generic
+        let mut subst = generic
             .into_iter()
             .zip(args.iter().cloned())
             .collect::<HashMap<_, _>>();
+        // Methods declared inside a class use `Self` exactly like methods in
+        // an explicit `impl` block. Bind it before resolving the return type
+        // and parameters so direct class constructors can return `Self`.
+        if let Some((owner, _)) = name.rsplit_once("::") {
+            let owner = self.qualify(owner, &template.namespace);
+            let concrete = if let Some(structure) = self.structs.get(&owner) {
+                if structure.decl.generics.len() == args.len() && !args.is_empty() {
+                    format!(
+                        "{}__{}",
+                        ident(&owner),
+                        args.iter().map(type_suffix).collect::<Vec<_>>().join("__")
+                    )
+                } else {
+                    owner
+                }
+            } else {
+                owner
+            };
+            subst.insert("Self".into(), TypeRef::Named(concrete));
+        }
         // Fail at specialization, before HIR, MIR and code generation.
         self.concepts
             .check(&template.decl.concept_bounds, &template.namespace, &subst, name)
@@ -2543,12 +2797,21 @@ impl Engine {
         };
         let inferred_global = global_mutability(&template.decl).is_some()
             && template.decl.result == TypeRef::Named("auto".into());
+        let native_error = native_raises_parts(&template.decl.result)
+            .map(|(_, error)| self.resolved_type(error, &template.namespace, &subst))
+            .transpose()?;
+        if let Some(error) = &native_error {
+            self.validate_native_error_type(error, &template.namespace, name)?;
+        }
+        let result_type = native_raises_parts(&template.decl.result)
+            .map(|(result, _)| result)
+            .unwrap_or(&template.decl.result);
         let mut result = if opaque_trait.is_some() || inferred_global {
             // Infer the hidden concrete type after parameters are registered.
             // This placeholder never reaches HIR or LLVM.
             TypeRef::Named("()".into())
         } else {
-            self.resolved_type(&template.decl.result, &template.namespace, &subst)?
+            self.resolved_type(result_type, &template.namespace, &subst)?
         };
         if !self.func_cache.insert(key.clone()) {
             return Ok((key, result));
@@ -2559,6 +2822,8 @@ impl Engine {
             namespace: template.namespace.clone(),
             subst: subst.clone(),
             returns: result.clone(),
+            native_error: native_error.clone(),
+            native_catch_depth: 0,
             constructor_base: None,
         };
         if template.decl.name == "new" {
@@ -2641,6 +2906,19 @@ impl Engine {
         let body = self
             .statements(&function_body, &mut scope)
             .map_err(|error| format!("{error}\n  = nova-trace: specializing function '{name}'"))?;
+        // Preserve the native exception contract until HIR. The surface
+        // scope uses the unwrapped result type for ordinary expressions, but
+        // HIR also needs the payload type to build the function's outer
+        // cleanup/rethrow boundary.
+        let output_result = native_error
+            .as_ref()
+            .map(|error| {
+                TypeRef::Applied(
+                    "__nova_native_raises".into(),
+                    vec![result.clone(), error.clone()],
+                )
+            })
+            .unwrap_or_else(|| result.clone());
         if global_mutability(&template.decl) == Some(true) {
             self.items.push(Item::Function(ast::Function {
                 mode: ast::FunctionMode::Normal,
@@ -2671,7 +2949,7 @@ impl Engine {
             concept_bounds: vec![],
             params,
             variadic: false,
-            result: result.clone(),
+            result: output_result,
             body,
             is_virtual: false,
             is_override: false,
@@ -2784,9 +3062,15 @@ impl Engine {
                 Stmt::FieldSet {
                     root,
                     field,
+                    index,
                     op,
                     value,
                 } => {
+                    if index.is_some() {
+                        return Err(format!(
+                            "indexed assignment is not supported for runtime values: '{root}.{field}[..]'"
+                        ));
+                    }
                     if root == "__nova_invalid_assignment_target__" {
                         return Err(format!("invalid assignment target: {field}; expected `variable` or `variable.field`"));
                     }
@@ -2872,6 +3156,7 @@ impl Engine {
                     output.push(Stmt::FieldSet {
                         root: root.clone(),
                         field: field.clone(),
+                        index: None,
                         op: None,
                         value,
                     });
@@ -2984,6 +3269,27 @@ impl Engine {
                     output.push(Stmt::Unsafe(self.statements(body, &mut scope.clone())?))
                 }
                 Stmt::Defer(e) => output.push(Stmt::Defer(self.expression(e, scope, None)?.0)),
+                Stmt::Expr(Expr::Call(name, args)) if name == "__nova_internal_throw" => {
+                    if args.len() != 1 {
+                        return Err("throw expects exactly one exception value".into());
+                    }
+                    let _error = scope.native_error.clone().ok_or_else(|| {
+                        "throw requires a `raises Error` function contract".to_string()
+                    })?;
+                    // The thrown class may be a derived exception. Keep the
+                    // concrete payload type so the subtype check below is
+                    // meaningful; forcing the declared base type here would
+                    // reject ordinary `throw new ChildError {}` code.
+                    let value = self.expression(&args[0], scope, None)?.0;
+                    output.push(Stmt::Expr(
+                        self.expression(
+                            &Expr::Call(name.clone(), vec![value]),
+                            scope,
+                            None,
+                        )?
+                        .0,
+                    ));
+                }
                 Stmt::Expr(e) => output.push(Stmt::Expr(self.expression(e, scope, None)?.0)),
                 Stmt::Tail(e) => output.push(Stmt::Expr(self.expression(e, scope, None)?.0)),
                 Stmt::Match { value, arms } => {
@@ -3300,6 +3606,130 @@ impl Engine {
             None => Err("value-producing if branch requires a final expression without ';'".into()),
         }
     }
+    fn ensure_native_call_allowed(
+        &self,
+        result: &TypeRef,
+        scope: &Scope,
+        name: &str,
+    ) -> Result<(), String> {
+        if native_raises_parts(result).is_some()
+            && scope.native_error.is_none()
+            && scope.native_catch_depth == 0
+        {
+            return Err(format!(
+                "native call '{name}' must be inside `try {{ ... }} catch ...` or a `raises` function"
+            ));
+        }
+        Ok(())
+    }
+    fn native_error_in_expr(&self, expr: &Expr, scope: &Scope) -> Option<TypeRef> {
+        let from_function = |function: &ast::Function| {
+            native_raises_parts(&function.result).map(|(_, error)| error.clone())
+        };
+        match expr {
+            Expr::Call(name, args) => {
+                let qualified = self.qualify(name, &scope.namespace);
+                self.funcs
+                    .get(&qualified)
+                    .and_then(|function| from_function(&function.decl))
+                    .or_else(|| args.iter().find_map(|arg| self.native_error_in_expr(arg, scope)))
+            }
+            Expr::MethodCall(receiver, name, args, _) => {
+                let candidate = self
+                    .funcs
+                    .values()
+                    .find(|function| function.decl.name == name.as_str())
+                    .and_then(|function| from_function(&function.decl));
+                candidate
+                    .or_else(|| self.native_error_in_expr(receiver, scope))
+                    .or_else(|| args.iter().find_map(|arg| self.native_error_in_expr(arg, scope)))
+            }
+            Expr::If {
+                condition,
+                then_body,
+                else_body,
+            } => self
+                .native_error_in_expr(condition, scope)
+                .or_else(|| self.native_error_in_stmts(then_body, scope))
+                .or_else(|| self.native_error_in_stmts(else_body, scope)),
+            Expr::Block(body) | Expr::Lambda { body, .. } => {
+                self.native_error_in_stmts(body, scope)
+            }
+            Expr::Unary(_, value)
+            | Expr::Deref(value)
+            | Expr::Yield(value)
+            | Expr::Await(value)
+            | Expr::Spread(value)
+            | Expr::Cast(value, _)
+            | Expr::AddressOf { value, .. }
+            | Expr::Field(value, _) => self.native_error_in_expr(value, scope),
+            Expr::Binary(left, _, right) | Expr::Index(left, right) => self
+                .native_error_in_expr(left, scope)
+                .or_else(|| self.native_error_in_expr(right, scope)),
+            Expr::Slice { value, start, end } => self
+                .native_error_in_expr(value, scope)
+                .or_else(|| self.native_error_in_expr(start, scope))
+                .or_else(|| self.native_error_in_expr(end, scope)),
+            Expr::CallIndirect(callee, args) => self
+                .native_error_in_expr(callee, scope)
+                .or_else(|| args.iter().find_map(|arg| self.native_error_in_expr(arg, scope))),
+            Expr::StructInit(_, fields) | Expr::GenericStructInit(_, _, fields) => fields
+                .iter()
+                .find_map(|(_, value)| self.native_error_in_expr(value, scope)),
+            Expr::Array(values) => values
+                .iter()
+                .find_map(|value| self.native_error_in_expr(value, scope)),
+            Expr::GenericCall(_, _, args) | Expr::MacroCall(_, args) => args
+                .iter()
+                .find_map(|arg| self.native_error_in_expr(arg, scope)),
+            Expr::Zero(_)
+            | Expr::Int(_)
+            | Expr::Float(_)
+            | Expr::Bool(_)
+            | Expr::Str(_)
+            | Expr::Unit
+            | Expr::Var(_)
+            | Expr::FunctionRef(_) => None,
+        }
+    }
+    fn native_error_in_stmts(&self, stmts: &[Stmt], scope: &Scope) -> Option<TypeRef> {
+        stmts.iter().find_map(|stmt| match stmt {
+            Stmt::Let { init, defer, .. } => self
+                .native_error_in_expr(init, scope)
+                .or_else(|| defer.as_ref().and_then(|expr| self.native_error_in_expr(expr, scope))),
+            Stmt::Defer(expr)
+            | Stmt::Expr(expr)
+            | Stmt::Tail(expr)
+            | Stmt::Return(Some(expr))
+            | Stmt::Set { value: expr, .. }
+            | Stmt::DerefSet { value: expr, .. }
+            | Stmt::FieldSet { value: expr, .. }
+            | Stmt::CompoundSet { value: expr, .. } => self.native_error_in_expr(expr, scope),
+            Stmt::If {
+                condition,
+                then_body,
+                else_body,
+            } => self
+                .native_error_in_expr(condition, scope)
+                .or_else(|| self.native_error_in_stmts(then_body, scope))
+                .or_else(|| else_body.as_ref().and_then(|body| self.native_error_in_stmts(body, scope))),
+            Stmt::While { condition, body } => self
+                .native_error_in_expr(condition, scope)
+                .or_else(|| self.native_error_in_stmts(body, scope)),
+            Stmt::Loop(body) | Stmt::Unsafe(body) => self.native_error_in_stmts(body, scope),
+            Stmt::For { start, end, body, .. } => self
+                .native_error_in_expr(start, scope)
+                .or_else(|| self.native_error_in_expr(end, scope))
+                .or_else(|| self.native_error_in_stmts(body, scope)),
+            Stmt::ForEach { iterable, body, .. } => self
+                .native_error_in_expr(iterable, scope)
+                .or_else(|| self.native_error_in_stmts(body, scope)),
+            Stmt::Match { value, arms } => self
+                .native_error_in_expr(value, scope)
+                .or_else(|| arms.iter().find_map(|arm| self.native_error_in_stmts(&arm.body, scope))),
+            Stmt::Return(None) | Stmt::Break | Stmt::Continue => None,
+        })
+    }
     fn expression_inner(
         &mut self,
         e: &Expr,
@@ -3376,6 +3806,11 @@ impl Engine {
                     .get(&q)
                     .ok_or_else(|| format!("unknown function reference '{name}'"))?
                     .clone();
+                if native_raises_parts(&func.decl.result).is_some() {
+                    return Err(
+                        "native `raises` functions cannot be stored as callbacks; call them directly inside `try` or another `raises` function".into(),
+                    );
+                }
                 if func.decl.variadic
                     || !func.decl.generics.is_empty()
                     || !func.impl_generics.is_empty()
@@ -3390,14 +3825,17 @@ impl Engine {
                     .iter()
                     .map(|p| self.resolved_type(&p.ty, &func.namespace, &scope.subst))
                     .collect::<Result<Vec<_>, _>>()?;
-                let result = if let TypeRef::Named(declared) = &func.decl.result {
+                let declared_result = native_raises_parts(&func.decl.result)
+                    .map(|(result, _)| result)
+                    .unwrap_or(&func.decl.result);
+                let result = if let TypeRef::Named(declared) = declared_result {
                     if impl_trait_name(declared).is_some() {
                         self.instantiate_function(&q, &[], None)?.1
                     } else {
-                        self.resolved_type(&func.decl.result, &func.namespace, &scope.subst)?
+                        self.resolved_type(declared_result, &func.namespace, &scope.subst)?
                     }
                 } else {
-                    self.resolved_type(&func.decl.result, &func.namespace, &scope.subst)?
+                    self.resolved_type(declared_result, &func.namespace, &scope.subst)?
                 };
                 self.instantiate_function(&q, &[], None)?;
                 Ok((
@@ -3652,6 +4090,146 @@ impl Engine {
                 Ok((Expr::Binary(Box::new(a), *op, Box::new(b)), result))
             }
             Expr::Call(name, original_args) => {
+                if name == "__nova_internal_throw" {
+                    if original_args.len() != 1 {
+                        return Err("throw expects exactly one exception value".into());
+                    }
+                    let error = scope.native_error.as_ref().ok_or_else(|| {
+                        "throw requires a `raises Error` function contract".to_string()
+                    })?;
+                    let (value, actual) = self.expression(&original_args[0], scope, None)?;
+                    if !self.is_subtype(&actual, error, &scope.namespace)? {
+                        return Err(format!(
+                            "thrown value has type {}, but this function raises {}",
+                            display_type(&actual),
+                            display_type(error)
+                        ));
+                    }
+                    return Ok((
+                        Expr::Call(name.clone(), vec![value]),
+                        TypeRef::Named("()".into()),
+                    ));
+                }
+                if name == "__nova_internal_exception_take" {
+                    if !original_args.is_empty() {
+                        return Err("exception payload access takes no arguments".into());
+                    }
+                    let error = expected.ok_or_else(|| {
+                        "exception payload type cannot be inferred in this catch block".to_string()
+                    })?;
+                    return Ok((
+                        Expr::Call(name.clone(), vec![]),
+                        error.clone(),
+                    ));
+                }
+                if name == "__nova_internal_try_catch" {
+                    let Some(Expr::Block(body)) = original_args.first() else {
+                        return Err("native try expects a block body".into());
+                    };
+                    let catch_args = &original_args[1..];
+                    if catch_args.is_empty() || catch_args.len() % 2 != 0 {
+                        return Err(
+                            "native try expects `catch error: Type { handler }` arms".into(),
+                        );
+                    }
+                    let error = self
+                        .native_error_in_stmts(body, scope)
+                        .or_else(|| scope.native_error.clone())
+                        .ok_or_else(|| {
+                            "cannot infer the native exception type; catch a call from a `raises E` function".to_string()
+                        })?;
+                    let error = self.resolved_type(&error, &scope.namespace, &scope.subst)?;
+                    let mut body_scope = scope.clone();
+                    body_scope.native_catch_depth += 1;
+                    let (body, body_ty) =
+                        self.value_block(body, &body_scope, expected, true)?;
+                    let mut lowered_handlers = Vec::new();
+                    for (index, pair) in catch_args.chunks_exact(2).enumerate() {
+                        let (catch_type, error_name) = match &pair[0] {
+                            Expr::Str(raw) => (None, raw.trim_matches('"').to_string()),
+                            Expr::Cast(inner, ty) => {
+                                let Expr::Str(raw) = inner.as_ref() else {
+                                    return Err("malformed typed native catch marker".into());
+                                };
+                                (Some(ty.clone()), raw.trim_matches('"').to_string())
+                            }
+                            _ => return Err("malformed native catch marker".into()),
+                        };
+                        let resolved_catch_type = if let Some(catch_type) = catch_type {
+                            let resolved = self.resolved_type(
+                                &catch_type,
+                                &scope.namespace,
+                                &scope.subst,
+                            )?;
+                            if !self.is_class_type(&resolved) {
+                                return Err(format!(
+                                    "catch type {} must be a class",
+                                    display_type(&resolved)
+                                ));
+                            }
+                            Some(resolved)
+                        } else {
+                            if index + 1 != catch_args.len() / 2 {
+                                return Err("a catch-all arm must be the last native catch arm".into());
+                            }
+                            None
+                        };
+                        let Expr::Block(handler) = &pair[1] else {
+                            return Err("native catch handler must be a block".into());
+                        };
+                        // Read with the statically declared `raises` type. A
+                        // base-class catch receives the base prefix of a
+                        // derived exception, which is the current class ABI.
+                        let binding_type = resolved_catch_type
+                            .clone()
+                            .unwrap_or_else(|| error.clone());
+                        let mut handler_source = vec![Stmt::Let {
+                            name: error_name.clone(),
+                            mutable: false,
+                            ty: Some(binding_type),
+                            init: Expr::Call(
+                                "__nova_internal_exception_take".into(),
+                                vec![],
+                            ),
+                            defer: None,
+                        }];
+                        handler_source.extend(handler.clone());
+                        let (lowered_handler, handler_ty) = self.value_block(
+                            &handler_source,
+                            scope,
+                            Some(&body_ty),
+                            true,
+                        )?;
+                        if body_ty != handler_ty {
+                            return Err(format!(
+                                "native try branches must yield identical types: {} vs {}",
+                                display_type(&body_ty),
+                                display_type(&handler_ty)
+                            ));
+                        }
+                        lowered_handlers.push((
+                            resolved_catch_type,
+                            error_name,
+                            lowered_handler,
+                        ));
+                    }
+                    let mut lowered_args = vec![Expr::Block(body)];
+                    for (catch_type, error_name, handler) in lowered_handlers {
+                        let marker = match catch_type {
+                            Some(catch_type) => Expr::Cast(
+                                Box::new(Expr::Str(format!("\"{error_name}\""))),
+                                catch_type,
+                            ),
+                            None => Expr::Str(format!("\"{error_name}\"")),
+                        };
+                        lowered_args.push(marker);
+                        lowered_args.push(Expr::Block(handler));
+                    }
+                    return Ok((
+                        Expr::Call("__nova_internal_try_catch".into(), lowered_args),
+                        body_ty,
+                    ));
+                }
                 if name == "__nova_internal_unsafe_expr" {
                     if original_args.len() != 1 {
                         return Err("unsafe expression requires one block".into());
@@ -4258,6 +4836,7 @@ impl Engine {
                     })
                 });
                 if let Some(f) = generated {
+                    self.ensure_native_call_allowed(&f.result, scope, name)?;
                     if args.len() != f.params.len() {
                         return Err(format!(
                             "generated function '{name}' expects {} arguments",
@@ -4268,7 +4847,10 @@ impl Engine {
                     for (arg, p) in args.iter().zip(&f.params) {
                         actual.push(self.expression(arg, scope, Some(&p.ty))?.0);
                     }
-                    return Ok((Expr::Call(f.name, actual), f.result));
+                    let result = native_raises_parts(&f.result)
+                        .map(|(result, _)| result.clone())
+                        .unwrap_or(f.result);
+                    return Ok((Expr::Call(f.name, actual), result));
                 }
                 if let Some(base) = ident(&q).strip_suffix("_from_json") {
                     if self.deserial.contains(base) {
@@ -4313,6 +4895,7 @@ impl Engine {
                     .select_overload(&q, &args)
                     .ok_or_else(|| format!("unknown function '{name}'"))?;
                 let template = self.funcs[&selected].clone();
+                self.ensure_native_call_allowed(&template.decl.result, scope, name)?;
                 let fixed = template.decl.params.len() - usize::from(template.decl.variadic);
                 if (!template.decl.variadic && args.len() != fixed) || args.len() < fixed {
                     return Err(format!(
@@ -4343,11 +4926,14 @@ impl Engine {
                     map.insert(generic.clone(), concrete);
                 }
                 if let Some(want) = expected {
+                    let declared_result = native_raises_parts(&template.decl.result)
+                        .map(|(result, _)| result)
+                        .unwrap_or(&template.decl.result);
                     if generics
                         .iter()
-                        .any(|g| contains_type_var(&template.decl.result, g))
+                        .any(|g| contains_type_var(declared_result, g))
                     {
-                        type_variables(want, &template.decl.result, &generics, &mut map)?;
+                        type_variables(want, declared_result, &generics, &mut map)?;
                     }
                 }
                 let mut actual = vec![];
@@ -4468,6 +5054,11 @@ impl Engine {
                         .get(&qualified)
                         .ok_or_else(|| format!("unknown callback '{function}'"))?
                         .clone();
+                    if native_raises_parts(&template.decl.result).is_some() {
+                        return Err(
+                            "native `raises` functions cannot be stored as callbacks; call them directly inside `try` or another `raises` function".into(),
+                        );
+                    }
                     if template.decl.variadic {
                         return Err("variadic functions cannot be callbacks".into());
                     }
@@ -4567,6 +5158,7 @@ impl Engine {
                     .select_overload(&q, &args)
                     .ok_or_else(|| format!("unknown generic function '{name}'"))?;
                 let template = self.funcs[&selected].clone();
+                self.ensure_native_call_allowed(&template.decl.result, scope, name)?;
                 let generic = template
                     .impl_generics
                     .iter()
@@ -4849,42 +5441,61 @@ impl Engine {
                     .collect::<Vec<_>>();
                 candidates.sort();
                 let receiver_is_addressable = addressable_receiver(&base);
-                let mut selected = candidates.into_iter().find(|f| {
-                    // Free functions can share a method name. They are not
-                    // receiver candidates and must not crash method lookup.
-                    let Some((target, _)) = self.overload_base(f).rsplit_once("::") else {
-                        return false;
-                    };
-                    let function = &self.funcs[f].decl;
-                    let fixed = function.params.len() - usize::from(function.variadic);
-                    let arity_matches = (function.variadic && args.len() + 1 >= fixed)
-                        || (!function.variadic && args.len() + 1 == fixed);
-                    let right_type = concrete_name == ident(target)
-                        || concrete_name.starts_with(&format!("{}__", ident(target)));
+                let prefer_borrowed_field = matches!(
+                    &base,
+                    Expr::Field(_, _) | Expr::Index(_, _) | Expr::Deref(_)
+                );
+                let mut matching = candidates
+                    .into_iter()
+                    .filter(|f| {
+                        // Free functions can share a method name. They are not
+                        // receiver candidates and must not crash method lookup.
+                        let Some((target, _)) = self.overload_base(f).rsplit_once("::") else {
+                            return false;
+                        };
+                        let function = &self.funcs[f].decl;
+                        let fixed = function.params.len() - usize::from(function.variadic);
+                        let arity_matches = (function.variadic && args.len() + 1 >= fixed)
+                            || (!function.variadic && args.len() + 1 == fixed);
+                        let right_type = concrete_name == ident(target)
+                            || concrete_name.starts_with(&format!("{}__", ident(target)));
+                        let wants_pointer = matches!(
+                            self.funcs[f].decl.params.first().map(|p| &p.ty),
+                            Some(TypeRef::Pointer { .. } | TypeRef::Reference { .. })
+                        );
+                        let can_auto_borrow = !pointer_receiver
+                            && matches!(
+                                self.funcs[f].decl.params.first().map(|p| &p.ty),
+                                Some(TypeRef::Reference { .. })
+                            );
+                        let temporary_can_move = !receiver_is_addressable
+                            && !matches!(
+                                self.funcs[f].decl.params.first().map(|p| &p.ty),
+                                Some(TypeRef::Reference { .. } | TypeRef::Pointer { .. })
+                            );
+                        arity_matches
+                            && right_type
+                            && self.funcs[f]
+                                .decl
+                                .params
+                                .first()
+                                .is_some_and(|p| p.name == "self")
+                            && (receiver_is_addressable || temporary_can_move)
+                            && (pointer_receiver == wants_pointer || can_auto_borrow)
+                    })
+                    .collect::<Vec<_>>();
+                // A field/index receiver is an lvalue borrowed from its owner.
+                // Prefer a reference receiver when both `fn f(self: T)` and
+                // `fn f(self: &T)` exist; selecting the value overload first
+                // would incorrectly move an owning field out of `&self`.
+                matching.sort_by_key(|f| {
                     let wants_pointer = matches!(
                         self.funcs[f].decl.params.first().map(|p| &p.ty),
                         Some(TypeRef::Pointer { .. } | TypeRef::Reference { .. })
                     );
-                    let can_auto_borrow = !pointer_receiver
-                        && matches!(
-                            self.funcs[f].decl.params.first().map(|p| &p.ty),
-                            Some(TypeRef::Reference { .. })
-                        );
-                    let temporary_can_move = !receiver_is_addressable
-                        && !matches!(
-                            self.funcs[f].decl.params.first().map(|p| &p.ty),
-                            Some(TypeRef::Reference { .. } | TypeRef::Pointer { .. })
-                        );
-                    arity_matches
-                        && right_type
-                        && self.funcs[f]
-                            .decl
-                            .params
-                            .first()
-                            .is_some_and(|p| p.name == "self")
-                        && (receiver_is_addressable || temporary_can_move)
-                        && (pointer_receiver == wants_pointer || can_auto_borrow)
+                    usize::from(prefer_borrowed_field && !wants_pointer)
                 });
+                let mut selected = matching.into_iter().next();
                 // Blanket impls are intentionally not materialized during the
                 // initial collection pass. If ordinary dispatch did not find
                 // a method, try an impl whose owner is one of its generic
@@ -4925,6 +5536,7 @@ impl Engine {
                 selected = selected.or(blanket_owner);
                 let selected = selected.ok_or_else(||format!("method '{name}' is not defined for '{concrete_name}' with this receiver type"))?;
                 let template = self.funcs[&selected].clone();
+                self.ensure_native_call_allowed(&template.decl.result, scope, name)?;
                 // Local/field/index receivers borrow their original place.
                 // Computed temporaries still cannot be implicitly borrowed.
                 let base = if !pointer_receiver {
@@ -4998,7 +5610,12 @@ impl Engine {
                         .cloned()
                         .unwrap_or_default()
                 };
-                if template.impl_generics.len() != base_args.len() {
+                // A concrete specialization such as `impl Vec<i64>` has no
+                // impl-level parameters to bind. Generic impls still bind
+                // their `impl<T>` parameters from the instantiated receiver.
+                if !template.impl_generics.is_empty()
+                    && template.impl_generics.len() != base_args.len()
+                {
                     return Err(format!(
                         "method '{name}' does not match receiver generic arity"
                     ));
@@ -5243,7 +5860,17 @@ impl Engine {
         scope: &Scope,
         expected: Option<&TypeRef>,
     ) -> Result<(Expr, TypeRef), String> {
-        let q = self.qualify(name, &scope.namespace);
+        let q = match scope.subst.get(name) {
+            Some(TypeRef::Named(concrete)) => concrete.clone(),
+            Some(other) => {
+                return Err(format!(
+                    "invalid struct constructor type '{}': {}",
+                    name,
+                    display_type(other)
+                ))
+            }
+            None => self.qualify(name, &scope.namespace),
+        };
         let definition = self
             .structs
             .get(&q)
@@ -5778,6 +6405,30 @@ mod borrowed_field_receiver_regressions {
             lower(&parsed).expect("field of a borrowed owner must be implicitly borrowable");
         crate::hir::lower(&lowered).expect("borrowing a field must preserve ownership checks");
     }
+
+    #[test]
+    fn borrowed_field_prefers_reference_over_value_overload() {
+        let source = r#"
+            class Buffer { value: i64 }
+            impl Buffer {
+                fn size(self: Buffer) -> i64 { return self.value; }
+                fn size(self: &Buffer) -> i64 { return self.value; }
+            }
+            class Holder { buffer: Buffer }
+            impl Holder {
+                fn read(self: &Holder) -> i64 { return self.buffer.size(); }
+            }
+            fn main() -> i32 {
+                let holder = new Holder { buffer: new Buffer { value: 7 } };
+                return holder.read() as i32 - 7;
+            }
+        "#;
+        let parsed = crate::grammar::ProgramParser::new()
+            .parse(source)
+            .expect("borrowed field overload example must parse");
+        let lowered = lower(&parsed).expect("field receiver must select the borrowed overload");
+        crate::hir::lower(&lowered).expect("borrowed overload must preserve ownership checks");
+    }
 }
 
 #[cfg(test)]
@@ -5791,6 +6442,7 @@ mod imported_type_resolution_regressions {
                 generics: vec![],
                 concept_bounds: vec![],
                 fields: vec![],
+                methods: vec![],
                 attributes: vec![],
                 is_class: false,
                 parent: None,

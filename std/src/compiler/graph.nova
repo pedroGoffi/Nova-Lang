@@ -2,7 +2,7 @@ use std::collections::queue::Queue;
 use std::collections::vec::Vec;
 use std::core::types::Size;
 
-pub struct NodeId { pub index: Size }
+pub class NodeId { pub index: Size }
 pub class Graph<T> { nodes: Vec<T>, edges: Vec<Vec<Size> > }
 impl<T> Graph<T> {
     static fn new() -> Self { return new Graph<T> { nodes: Vec::new::<T>(), edges: Vec::new::<Vec<Size> >() }; }

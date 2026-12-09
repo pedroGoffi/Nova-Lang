@@ -184,6 +184,27 @@ fn imported_name(path: &str) -> &str {
     path.split("::").next().unwrap_or(path)
 }
 
+/// Select a package root source without making the manifest carry an entry
+/// point. Applications conventionally use `src/main.nova`; libraries use
+/// `src/lib.nova`. The legacy `entry` key remains accepted as an override.
+fn resolve_entry(root: &Path, configured: &str) -> PathBuf {
+    let candidate = root.join(configured);
+    if configured == "src/main.nova"
+        && !crate::editor_overlay::exists(&candidate)
+        && crate::editor_overlay::exists(&root.join("src/lib.nova"))
+    {
+        return root.join("src/lib.nova");
+    }
+    if configured == "src/main.nova"
+        && !crate::editor_overlay::exists(&candidate)
+        && root.file_name().is_some_and(|name| name == "std")
+        && crate::editor_overlay::exists(&root.join("src/core/manifest.nova"))
+    {
+        return root.join("src/core/manifest.nova");
+    }
+    candidate
+}
+
 /// Resolve an `import foo;` against configured Nova module roots. A root may
 /// point at a package directory, a `src` directory, or a flat module tree.
 /// This keeps the manifest focused on build metadata while imports describe
@@ -315,7 +336,7 @@ fn recursive(
         return Ok(parsed);
     }
     let m = manifest(&root)?;
-    let source_path = crate::editor_overlay::normalized_path(&root.join(&m.entry))
+    let source_path = crate::editor_overlay::normalized_path(&resolve_entry(&root, &m.entry))
         .map_err(|e| format!("entry '{}': {e}", m.entry))?;
     if !source_path.starts_with(&root) {
         return Err("package entry escapes its root".into());
@@ -794,7 +815,7 @@ pub fn load_standalone_package(
             manifest.name
         ));
     }
-    let entry = crate::editor_overlay::normalized_path(&root.join(&manifest.entry))
+    let entry = crate::editor_overlay::normalized_path(&resolve_entry(&root, &manifest.entry))
         .map_err(|e| format!("entry '{}': {e}", manifest.entry))?;
     if !entry.starts_with(&root) {
         return Err("package entry escapes its root".into());
@@ -844,18 +865,10 @@ pub fn load_detailed_with_paths(
         load_search_imports(&mut items, &mut loader)?;
         loader.dependency_roots.insert("std".into());
         loader.builtin_roots.insert("std".into());
-        items.insert(
-            0,
-            Item::Namespace {
-                name: "std".into(),
-                items: loader.embedded_std("std")?,
-            },
-        );
+        prepend_embedded_std(&mut items, &mut loader)?;
         let linked = modules::link(ast::Program { items }, &loader)?;
-        return Ok((
-            crate::entrypoint::generate_args_entry(&linked)?,
-            loader.sources,
-        ));
+        let linked = crate::entrypoint::generate_args_entry(&linked)?;
+        return Ok((crate::entrypoint::generate_default(&linked)?, loader.sources));
     }
     let selected_main = manifest(path)?.main;
     let mut lock =
@@ -885,19 +898,13 @@ pub fn load_detailed_with_paths(
             "std 0.20.0 builtin hash={}",
             fingerprint(&all_sources)
         ));
-        program.items.insert(
-            0,
-            Item::Namespace {
-                name: "std".into(),
-                items: loader.embedded_std("std")?,
-            },
-        );
+        prepend_embedded_std(&mut program.items, &mut loader)?;
     }
     let program = modules::link(program, &loader)?;
     let program = crate::entrypoint::generate_args_entry(&program)?;
     let program = match selected_main {
         Some(method) => crate::entrypoint::generate(&program, &method)?,
-        None => program,
+        None => crate::entrypoint::generate_default(&program)?,
     };
     for source in &loader.sources {
         if !source.path.starts_with('<') {
@@ -916,6 +923,18 @@ pub fn load_detailed_with_paths(
     }
     Ok((program, loader.sources))
 }
+
+fn prepend_embedded_std(items: &mut Vec<Item>, loader: &mut Loader) -> Result<(), String> {
+    let mut std_items = loader.embedded_std("std")?;
+    let mut roots = modules::promote_builtin_classes(&mut std_items);
+    roots.push(Item::Namespace {
+        name: "std".into(),
+        items: std_items,
+    });
+    items.splice(0..0, roots);
+    Ok(())
+}
+
 pub fn load(path: &Path) -> Result<ast::Program, String> {
     Ok(load_detailed(path)?.0)
 }
@@ -1308,7 +1327,7 @@ pub struct PackageBuildPlan {
     pub packages: Vec<PackageNode>,
 }
 
-fn package_sources(root: &Path, entry: &str) -> Result<Vec<PathBuf>, String> {
+fn package_sources(root: &Path, entry: &Path) -> Result<Vec<PathBuf>, String> {
     fn walk(dir: &Path, root: &Path, output: &mut Vec<PathBuf>) -> Result<(), String> {
         let entries = fs::read_dir(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
         for entry in entries {
@@ -1330,9 +1349,8 @@ fn package_sources(root: &Path, entry: &str) -> Result<Vec<PathBuf>, String> {
     if source_root.is_dir() {
         walk(&source_root, root, &mut files)?;
     }
-    let entry_path = root.join(entry);
-    if entry_path.is_file() && !files.contains(&entry_path) {
-        files.push(entry_path);
+    if entry.is_file() && !files.contains(&entry.to_path_buf()) {
+        files.push(entry.to_path_buf());
     }
     files.sort();
     Ok(files)
@@ -1416,12 +1434,16 @@ pub fn build_plan(path: &Path) -> Result<PackageBuildPlan, String> {
         for dependency in &dependencies {
             visit(dependency, active, emitted, output)?;
         }
-        let sources = package_sources(&root, &m.entry)?;
+        let entry = resolve_entry(&root, &m.entry);
+        let sources = package_sources(&root, &entry)?;
         let manifest_text =
             fs::read_to_string(root.join("Nova.toml")).map_err(|e| e.to_string())?;
         let mut payload = format!(
             "{}\n{}\nentry={}\n{}\n",
-            m.name, m.version, m.entry, manifest_text
+            m.name,
+            m.version,
+            entry.strip_prefix(&root).unwrap_or(&entry).display(),
+            manifest_text
         );
         for source in &sources {
             let content = fs::read(source).map_err(|e| format!("{}: {e}", source.display()))?;

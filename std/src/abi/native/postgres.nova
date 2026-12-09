@@ -30,3 +30,20 @@
 [[unsafe]] pub extern fn native_pg_cell_bool(handle: u64, row: i64, column: i32) -> bool;
 [[unsafe]] pub extern fn native_pg_valid_identifier(name: str) -> bool;
 [[unsafe]] pub extern fn native_pg_transaction(handle: u64, operation: i32) -> bool;
+
+// Fixed-size pool boundary. Each checked-out libpq connection is used by one
+// operation at a time; the pool itself serializes checkout and release.
+[[unsafe]] pub extern fn native_pg_pool_connect(dsn: str, size: i32) -> u64;
+[[unsafe]] pub extern fn native_pg_pool_connected(handle: u64) -> bool;
+[[unsafe]] pub extern fn native_pg_pool_error(handle: u64) -> u64;
+[[unsafe]] pub extern fn native_pg_pool_size(handle: u64) -> i32;
+[[unsafe]] pub extern fn native_pg_pool_query(connection: u64, sql: str, params: u64) -> u64;
+[[unsafe]] pub extern fn native_pg_pool_close(handle: u64) -> ();
+
+// Async operations use a bounded pool connection and one native worker per
+// in-flight query. Nova tasks only poll the small operation handle, so a
+// blocked libpq call never blocks the cooperative Nova scheduler.
+[[unsafe]] pub extern fn native_pg_pool_async_start(connection: u64, sql: str, params: u64) -> u64;
+[[unsafe]] pub extern fn native_pg_async_done(handle: u64) -> bool;
+[[unsafe]] pub extern fn native_pg_async_error(handle: u64) -> u64;
+[[unsafe]] pub extern fn native_pg_async_result(handle: u64) -> u64;

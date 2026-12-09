@@ -141,6 +141,10 @@ pub struct StructInfo {
     pub is_class: bool,
     /// Whether this aggregate has the platform C field layout contract.
     pub repr_c: bool,
+    /// Direct class parent. Surface lowering keeps inherited fields flattened
+    /// for the existing ABI, while this relation remains available to native
+    /// exception matching at runtime.
+    pub parent: Option<StructId>,
     /// True only when the source program declared a user-defined destructor.
     /// Compiler-synthesized field destructors leave this false.
     pub has_custom_drop: bool,
@@ -229,6 +233,7 @@ impl Types {
             deserialize,
             is_class,
             repr_c,
+            parent: None,
             has_custom_drop: false,
         });
         let ty = self.intern(TypeKind::Struct(id));
@@ -338,6 +343,48 @@ impl Types {
                     .join(", "),
                 self.display(result)
             ),
+        }
+    }
+
+    /// Return every concrete class type that can be caught by `target`,
+    /// including the target itself and all of its descendants. Exception
+    /// payloads carry the concrete TypeId, so this list is used by the LLVM
+    /// backend to implement Java-like catch matching without a vtable.
+    pub fn exception_type_ids(&self, target: TypeId) -> Vec<TypeId> {
+        let TypeKind::Struct(target_id) = self.kind(target) else {
+            return Vec::new();
+        };
+        if !self.structs[target_id].is_class {
+            return Vec::new();
+        }
+        self.kinds
+            .iter()
+            .enumerate()
+            .filter_map(|(type_id, kind)| {
+                let TypeKind::Struct(actual_id) = kind else {
+                    return None;
+                };
+                (self.structs[*actual_id].is_class
+                    && self.is_struct_subtype(*actual_id, target_id))
+                .then_some(type_id)
+            })
+            .collect()
+    }
+
+    fn is_struct_subtype(&self, actual: StructId, target: StructId) -> bool {
+        let mut current = actual;
+        let mut visited = std::collections::HashSet::new();
+        loop {
+            if current == target {
+                return true;
+            }
+            if !visited.insert(current) {
+                return false;
+            }
+            let Some(parent) = self.structs[current].parent else {
+                return false;
+            };
+            current = parent;
         }
     }
     pub fn llvm(&self, id: TypeId) -> String {

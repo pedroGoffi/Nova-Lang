@@ -6,11 +6,12 @@ use std::iter::{self, range::{Range as ImportedRange}, traits::{IteratorView}};
 use std::iter::*;
 use std::memory::{self, slice::{Slice}};
 use std::core::option::{Option};
+use std::platform::sdl2::Rect;
 
 // `pub use` makes a dependency's public item part of this module's API.
-pub use std::iter::range::Range as PublicRange;
+pub use std::platform::sdl2::Rect as PublicRect;
 
-pub struct PublicItem {
+pub class PublicItem {
     pub value: i32,
     hidden: i32,
 }
@@ -63,6 +64,12 @@ impl Renderer for PublicItem {
     }
 }
 
+impl IteratorView for PublicItem {
+    pub fn is_empty(self: &PublicItem) -> bool {
+        return self.value == 0;
+    }
+}
+
 pub fn accept_dyn(value: dyn Renderable) -> i32 {
     return 0;
 }
@@ -88,18 +95,19 @@ pub fn first_slice_ref(slice: &[i32]) -> i32 {
     return slice[0];
 }
 
-fn main() -> i32 {
+class Application {
+    static fn main() -> i32 {
     println!("[1/8] starting dyn-trait feature tour");
     let item = PublicItem::new(20);
     let view: &dyn Renderable = &item;
     let renderer: &dyn Renderer = &item;
-    println!("[2/8] struct/class constructors and shared dyn trait references");
+    println!("[2/8] class constructors and shared dyn trait references");
 
     // The iterator trait is builtin-backed and its public methods are usable
     // from an impl just like ordinary Nova methods.
     let mut numbers = ImportedRange::new(0, 2);
-    let first = numbers.next();
-    let second = numbers.next();
+    let first = numbers.next().unwrap();
+    let second = numbers.next().unwrap();
     let _remaining = numbers.remaining();
     println!("[3/8] iterator dispatch: first={first}, second={second}");
 
@@ -121,8 +129,8 @@ fn main() -> i32 {
     let dynamic = inspect_dyn(view);
     let dispatched = renderer.render_dyn(view);
     println!("[6/8] dynamic method calls: render={dynamic}, renderer={dispatched}");
-    let _reexported: PublicRange = ImportedRange::new(0, 1);
-    let _trait_view = iterator_view(&numbers);
+    let _reexported: PublicRect = std::platform::sdl2::rect(0, 0, 1, 1);
+    let _trait_view = iterator_view(&item);
     println!("[7/8] module aliases, glob imports, nested imports and pub use: view={_trait_view}");
 
     let mut cursor = 0;
@@ -134,7 +142,7 @@ fn main() -> i32 {
         }
         cursor += 1;
     }
-    let status = iterator_status(&numbers);
+    let status = iterator_status(&item);
     match status {
         Some(value) => { println!("[8/8] match confirms iterator status={value}"); }
         None => { println!("[8/8] match found no iterator status"); }
@@ -145,4 +153,5 @@ fn main() -> i32 {
     let _ = _reexported;
     let _ = _trait_view;
     return item.total() + dynamic + dispatched + slice_first + slice_value_first + _slice_length as i32 - 104;
+}
 }

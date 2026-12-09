@@ -1,0 +1,59 @@
+use std::core::types::Size;
+use std::text::string::String;
+
+// Application settings are deliberately explicit and mutable through methods,
+// so a bootstrap class can configure the server before calling run().
+pub class ServerConfig {
+    application_name: String,
+    host: str,
+    port_number: i32,
+    request_capacity: Size,
+    show_banner: bool,
+    show_request_logs: bool
+}
+
+impl ServerConfig {
+    pub static fn new(name: str) -> Self {
+        return new ServerConfig {
+            application_name: String::from(name),
+            host: "127.0.0.1",
+            port_number: 8080,
+            request_capacity: 8192,
+            show_banner: true,
+            show_request_logs: false
+        };
+    }
+
+    pub fn set_port(self: &mut ServerConfig, port: i32) -> () {
+        self.port_number = port;
+        return;
+    }
+
+    pub fn set_host(self: &mut ServerConfig, host: str) -> () {
+        self.host = host;
+        return;
+    }
+
+    pub fn set_request_capacity(self: &mut ServerConfig, capacity: Size) -> () {
+        if capacity < 256 { self.request_capacity = 256; }
+        else { self.request_capacity = capacity; }
+        return;
+    }
+
+    pub fn set_banner(self: &mut ServerConfig, enabled: bool) -> () {
+        self.show_banner = enabled;
+        return;
+    }
+
+    pub fn set_request_logs(self: &mut ServerConfig, enabled: bool) -> () {
+        self.show_request_logs = enabled;
+        return;
+    }
+
+    pub fn name(self: &ServerConfig) -> str { return self.application_name.as_str(); }
+    pub fn host(self: &ServerConfig) -> str { return self.host; }
+    pub fn port(self: &ServerConfig) -> i32 { return self.port_number; }
+    pub fn request_capacity(self: &ServerConfig) -> Size { return self.request_capacity; }
+    pub fn banner_enabled(self: &ServerConfig) -> bool { return self.show_banner; }
+    pub fn request_logs_enabled(self: &ServerConfig) -> bool { return self.show_request_logs; }
+}

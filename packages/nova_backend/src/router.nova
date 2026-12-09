@@ -1,0 +1,163 @@
+use std::collections::vec::Vec;
+use std::text::string::String;
+use std::text::string::equals_text;
+use super::http::request::HttpRequest;
+use super::http::response::ResponseWriter;
+
+// Go-shaped contracts. Route registration accepts plain functions as a
+// convenience, but dispatch crosses the real dyn-trait boundary below.
+pub trait Handler {
+    fn handle(self: &Self, request: &HttpRequest, writer: &mut ResponseWriter) -> ();
+}
+
+pub trait Middleware {
+    fn allow(self: &Self, request: &HttpRequest) -> bool;
+}
+
+pub class FunctionHandler {
+    callback: fn(&HttpRequest, &mut ResponseWriter) -> ()
+}
+
+impl FunctionHandler {
+    pub static fn new(callback: fn(&HttpRequest, &mut ResponseWriter) -> ()) -> Self {
+        return new FunctionHandler { callback: callback };
+    }
+}
+
+impl Handler for FunctionHandler {
+    fn handle(self: &FunctionHandler, request: &HttpRequest, writer: &mut ResponseWriter) -> () {
+        let callback = self.callback;
+        callback(request, writer);
+        return;
+    }
+}
+
+pub class FunctionMiddleware {
+    callback: fn(&HttpRequest) -> bool
+}
+
+impl FunctionMiddleware {
+    pub static fn new(callback: fn(&HttpRequest) -> bool) -> Self {
+        return new FunctionMiddleware { callback: callback };
+    }
+}
+
+impl Middleware for FunctionMiddleware {
+    fn allow(self: &FunctionMiddleware, request: &HttpRequest) -> bool {
+        let callback = self.callback;
+        return callback(request);
+    }
+}
+
+fn allow_all(request: &HttpRequest) -> bool { return true; }
+
+pub fn dispatch_handler(handler: &dyn Handler, request: &HttpRequest, writer: &mut ResponseWriter) -> () {
+    handler.handle(request, writer);
+    return;
+}
+
+pub fn dispatch_middleware(middleware: &dyn Middleware, request: &HttpRequest) -> bool {
+    return middleware.allow(request);
+}
+
+pub class RegisteredRoute {
+    method_value: String,
+    path_value: String,
+    middleware: FunctionMiddleware,
+    handler: FunctionHandler
+}
+
+impl RegisteredRoute {
+    pub static fn new(method: str, path: str, handler: fn(&HttpRequest, &mut ResponseWriter) -> ()) -> Self {
+        return new RegisteredRoute {
+            method_value: String::from(method),
+            path_value: String::from(path),
+            middleware: FunctionMiddleware::new(allow_all),
+            handler: FunctionHandler::new(handler)
+        };
+    }
+
+    pub static fn guarded(method: str, path: str, middleware: fn(&HttpRequest) -> bool, handler: fn(&HttpRequest, &mut ResponseWriter) -> ()) -> Self {
+        return new RegisteredRoute {
+            method_value: String::from(method),
+            path_value: String::from(path),
+            middleware: FunctionMiddleware::new(middleware),
+            handler: FunctionHandler::new(handler)
+        };
+    }
+
+    fn matches(self: &RegisteredRoute, request: &HttpRequest) -> bool {
+        return equals_text(self.method_value.as_str(), request.method())
+            && equals_text(self.path_value.as_str(), request.path());
+    }
+
+    fn invoke(self: &RegisteredRoute, request: &HttpRequest, writer: &mut ResponseWriter) -> () {
+        let handler: &dyn Handler = &self.handler;
+        dispatch_handler(handler, request, writer);
+        return;
+    }
+
+    fn allowed(self: &RegisteredRoute, request: &HttpRequest) -> bool {
+        let middleware: &dyn Middleware = &self.middleware;
+        return dispatch_middleware(middleware, request);
+    }
+}
+
+pub class Router {
+    routes: Vec<RegisteredRoute>
+}
+
+impl Router {
+    pub static fn new() -> Self {
+        return new Router { routes: Vec::new::<RegisteredRoute>() };
+    }
+
+    pub fn get(self: &mut Router, path: str, handler: fn(&HttpRequest, &mut ResponseWriter) -> ()) -> () {
+        self.routes.push(RegisteredRoute::new("GET", path, handler));
+        return;
+    }
+
+    pub fn get_with(self: &mut Router, path: str, middleware: fn(&HttpRequest) -> bool, handler: fn(&HttpRequest, &mut ResponseWriter) -> ()) -> () {
+        self.routes.push(RegisteredRoute::guarded("GET", path, middleware, handler));
+        return;
+    }
+
+    pub fn post(self: &mut Router, path: str, handler: fn(&HttpRequest, &mut ResponseWriter) -> ()) -> () {
+        self.routes.push(RegisteredRoute::new("POST", path, handler));
+        return;
+    }
+
+    pub fn post_with(self: &mut Router, path: str, middleware: fn(&HttpRequest) -> bool, handler: fn(&HttpRequest, &mut ResponseWriter) -> ()) -> () {
+        self.routes.push(RegisteredRoute::guarded("POST", path, middleware, handler));
+        return;
+    }
+
+    pub fn put(self: &mut Router, path: str, handler: fn(&HttpRequest, &mut ResponseWriter) -> ()) -> () {
+        self.routes.push(RegisteredRoute::new("PUT", path, handler));
+        return;
+    }
+
+    pub fn mount(self: &mut Router, routes: Vec<RegisteredRoute>) -> () {
+        for route in routes.into_iter() { self.routes.push(route); }
+        return;
+    }
+
+    pub fn dispatch(self: &Router, request: &HttpRequest, writer: &mut ResponseWriter) -> bool {
+        let mut index: i64 = 0;
+        while index < self.routes.len() as i64 {
+            let route = self.routes.get_ref(index);
+            if route.matches(request) {
+                if !route.allowed(request) {
+                    writer.forbidden();
+                    return true;
+                }
+                route.invoke(request, writer);
+                return true;
+            }
+            index += 1;
+        }
+        return false;
+    }
+
+    pub fn count(self: &Router) -> i64 { return self.routes.len() as i64; }
+}

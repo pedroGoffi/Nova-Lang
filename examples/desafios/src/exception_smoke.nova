@@ -1,0 +1,35 @@
+import std;
+
+class ConfigError : Exception {}
+class MissingConfig : ConfigError {}
+class UnrelatedError : Exception {}
+
+fn load_config() raises ConfigError -> i32 {
+    throw new MissingConfig {};
+}
+
+fn propagate_config() raises ConfigError -> i32 {
+    let value: i32 = try {
+        load_config()
+    } catch error: UnrelatedError {
+        0
+    };
+    return value;
+}
+
+class Application {
+    static fn main() -> i32 {
+    let port: i32 = try {
+        propagate_config()
+    } catch error: MissingConfig {
+        println!("config error");
+        println!("exception={}", error.to_string());
+        8080
+    } catch error: ConfigError {
+        println!("unexpected error");
+        8081
+    };
+    println!("port={}", port);
+    return port - 8080;
+}
+}

@@ -5,7 +5,7 @@ use std::memory::traits::Owner;
 
 // A typed owner. Ownership is represented by one raw pointer and its
 // destructor releases both T and the allocation.
-pub struct UniquePtr<T> { pointer: *mut T }
+pub class UniquePtr<T> { pointer: *mut T }
 
 [[unsafe]] pub fn unique_from_raw<T>(pointer: *mut T) -> UniquePtr<T> {
     return new UniquePtr<T> { pointer: pointer };

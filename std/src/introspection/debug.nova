@@ -3,7 +3,7 @@ use std::introspection::meta::Type;
 pub annotation Debug(
     name: str = "",
     pretty: bool = false
-) on struct, class;
+) on class;
 
 #[processor(Debug)]
 fn add_debug(target: &mut Type, debug: Debug) -> () {

@@ -64,7 +64,7 @@ impl<T> Arc<T> {
     fn clone(self: &Arc<T>) -> Arc<T> { return new Arc<T> { shared: self.shared.clone() }; }
 }
 
-pub struct Weak<T> { pointer: *mut T, references: *mut Size }
+pub class Weak<T> { pointer: *mut T, references: *mut Size }
 impl<T> Weak<T> {
     fn is_alive(self: &Weak<T>) -> bool { unsafe { return *self.references > 0; } }
     fn strong_count(self: &Weak<T>) -> Size { unsafe { return *self.references; } }

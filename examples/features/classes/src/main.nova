@@ -46,11 +46,13 @@ impl Score for Player {
     }
 }
 
-fn main() -> i32 {
+class Application {
+    static fn main() -> i32 {
     // new calls the class constructor; both trait and virtual dispatch are used.
     let mut player = Player::new(2);
     player.add_points(1);
     let trait_score = player.score();
     let virtual_score = player.value();
     return trait_score + virtual_score - 86;
+}
 }

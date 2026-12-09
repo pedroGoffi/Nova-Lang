@@ -115,7 +115,9 @@ impl ArgParser {
     fn find(self: &ArgParser, name: str) -> i64 {
         let mut index: i64 = 0;
         while index < self.flags.len() as i64 {
-            if same(self.flags.get(index).name, name) { return index; }
+            let flag_at = self.flags.get(index);
+            let flag_name = flag_at.name;
+            if same(flag_name, name) { return index; }
             index += 1;
         }
         return -1;

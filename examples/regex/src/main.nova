@@ -19,7 +19,8 @@ fn expect(pattern: str, text: str, expected: bool) -> i32 {
     return 0;
 }
 
-fn main() -> i32 {
+class Application {
+    static fn main() -> i32 {
     let mut failures: i32 = 0;
     failures += expect("nova", "a nova language", true);
     failures += expect("^[a-zA-Z_][a-zA-Z0-9_]*$", "nova_07", true);
@@ -31,4 +32,5 @@ fn main() -> i32 {
         io::stdout().write_line("regex: all examples passed");
     }
     return failures;
+}
 }

@@ -7,9 +7,11 @@ gen fn counter() -> i64 {
     return 0;
 }
 
-fn main() -> i32 {
+class Application {
+    static fn main() -> i32 {
     // The first next consumes only the first yielded value.
     let coroutine = counter();
     let first: i64 = next coroutine;
     return first as i32 - 10;
+}
 }

@@ -3,14 +3,11 @@ use super::value;
 use std::text::string::String;
 use std::collections::vec::Vec;
 use std::collections::map::Map;
-use std::error::result::Result;
 
-pub enum JsonParserError
-{
-    BAD_STRING,
-    CONSUME_ERROR(*const u8),
-    INVALID_JSON
-}
+pub class JsonParserError : Exception {}
+pub class BadString : JsonParserError {}
+pub class ConsumeError : JsonParserError { error: *const u8 }
+pub class InvalidJson : JsonParserError {}
 
 pub class JsonParser {
     source: String,
@@ -49,14 +46,14 @@ impl JsonParser {
         return byte;
     }
 
-    fn advance_consume(self: &mut Self, expected: char, error: *const u8) throws JsonParserError -> ()
+    fn advance_consume(self: &mut Self, expected: char, error: *const u8) raises JsonParserError -> ()
     {
         if self.current() != expected
         {
-            throw JsonParserError::CONSUME_ERROR(error);
+            throw new ConsumeError { error: error };
         }
         self.advance();
-        return Result::Ok(());
+        return;
     }
 
     fn try_advance_consume(self: &mut Self, expected: char) -> bool
@@ -83,21 +80,21 @@ impl JsonParser {
         self.curr >= self.source.len()
     }
 
-    fn parse_array(self: &mut Self) throws JsonParserError -> value::JsonValue
+    fn parse_array(self: &mut Self) raises JsonParserError -> value::JsonValue
     {
-        auto mut output = Vec::new::<value::JsonValue>();
+        let mut output = Vec::new::<value::JsonValue>();
 
         self.advance_consume('[', "Expected an opening bracket");
         self.skip_whitespace();
 
         if self.try_advance_consume(']') {
-            return Result::Ok(value::JsonValue::array(output));
+            return value::JsonValue::array(output);
         }
 
         while true {
             self.skip_whitespace();
 
-            auto parsed_value = try self.parse();
+            let parsed_value = self.parse();
             output.push(parsed_value);
 
             self.skip_whitespace();
@@ -109,51 +106,50 @@ impl JsonParser {
             self.advance_consume(',', "Expected comma between array elements");
         }
 
-        return Result::Ok(value::JsonValue::array(output));
+        return value::JsonValue::array(output);
     }
 
-    fn handle_string(self: &mut Self) throws JsonParserError -> String
+    fn handle_string(self: &mut Self) raises JsonParserError -> String
     {
         self.advance_consume('"', "Expected opening quote for JSON string");
         let start = self.curr;
         while self.current() != '"' {
             if self.at_eof() || self.current() == '\n' {
-                throw JsonParserError::BAD_STRING;
+                throw new BadString {};
             }
             self.advance();
         }
         let end = self.curr;
         self.advance_consume('"', "\"Expected closing quote for JSON string");
-        let content = self.source.substring(start, end - start);
-        return Ok(content);
+        return self.source.substring(start, end - start);
     }
-    fn parse_string(self: &mut Self) throws JsonParserError -> value::JsonValue
+    fn parse_string(self: &mut Self) raises JsonParserError -> value::JsonValue
     {
-        return Result::Ok(value::JsonValue::string(self.handle_string().expect("")));
+        return value::JsonValue::string(self.handle_string());
     }
 
-    fn parse_object(self: &mut Self) throws JsonParserError -> value::JsonValue
+    fn parse_object(self: &mut Self) raises JsonParserError -> value::JsonValue
     {
-        auto mut object = Map::new::<String, value::JsonValue>();
+        let mut object = Map::new::<String, value::JsonValue>();
 
         self.advance_consume('{', "Expected an opening brace");
         self.skip_whitespace();
 
         if self.try_advance_consume('}') {
-            return Result::Ok(value::JsonValue::object(object));
+            return value::JsonValue::object(object);
         }
 
         while true {
             self.skip_whitespace();
 
-            let key = try self.handle_string();
+            let key = self.handle_string();
 
             self.skip_whitespace();
             self.advance_consume(':', "Expected colon separator between key and value");
 
             self.skip_whitespace();
 
-            auto parsed_value = try self.parse();
+            let parsed_value = self.parse();
             object.insert(key, parsed_value);
 
             self.skip_whitespace();
@@ -165,16 +161,16 @@ impl JsonParser {
             self.advance_consume(',', "Expected comma between object entries");
         }
 
-        return Result::Ok(value::JsonValue::object(object));
+        return value::JsonValue::object(object);
     }
 
-    fn parse(self: &mut Self) throws JsonParserError -> value::JsonValue
+    fn parse(self: &mut Self) raises JsonParserError -> value::JsonValue
     {
         self.skip_whitespace();
         let c = self.current();
-        if c == '"'     { return Result::Ok(try self.parse_string());   }
-        if c == '['     { return Result::Ok(try self.parse_array());    }
-        if c == '{'     { return Result::Ok(try self.parse_object());   }
-        throw JsonParserError::INVALID_JSON;        
+        if c == '"'     { return self.parse_string();   }
+        if c == '['     { return self.parse_array();    }
+        if c == '{'     { return self.parse_object();   }
+        throw new InvalidJson {};
     }
 }

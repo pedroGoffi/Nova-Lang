@@ -1,4 +1,4 @@
 # Nova.lock v2 - path dependencies and source snapshots (non-cryptographic)
-unsafe_pointers 0.1.0 path=/home/pedro/Desenvolvimento/nova-core-0.7-foundations/examples/features/unsafe-pointers hash=bcc466459c18acdd
-std 0.20.0 builtin hash=99a226b8e30e7093
-source /home/pedro/Desenvolvimento/nova-core-0.7-foundations/examples/features/unsafe-pointers/src/main.nova hash=bcc466459c18acdd
+unsafe_pointers 0.1.0 path=/home/pedro/Desenvolvimento/nova-core-0.7-foundations/examples/features/unsafe-pointers hash=76c74586ee96b687
+std 0.20.0 builtin hash=f72ff42888ad2e2d
+source /home/pedro/Desenvolvimento/nova-core-0.7-foundations/examples/features/unsafe-pointers/src/main.nova hash=76c74586ee96b687

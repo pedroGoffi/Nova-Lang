@@ -1,0 +1,9 @@
+use super::http::request::Request;
+
+// Built-in middleware hooks. They follow Go's small function contract while
+// remaining convenient to register through the Laravel-style Route facade.
+pub class Middleware {
+    pub static fn web(request: &Request) -> bool { return true; }
+    pub static fn api(request: &Request) -> bool { return true; }
+    pub static fn authenticated(request: &Request) -> bool { return true; }
+}

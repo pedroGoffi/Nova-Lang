@@ -726,6 +726,9 @@ impl TypesAndTraits {
                     if let Some(parent) = &mut concrete.parent {
                         self.alias(parent, namespace)?;
                     }
+                    for method in &mut concrete.methods {
+                        self.function(method, namespace)?;
+                    }
                     result.push(Item::Struct(concrete));
                 }
                 Item::Enum(value) => {

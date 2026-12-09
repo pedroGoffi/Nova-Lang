@@ -307,7 +307,7 @@ impl JsonValue
 
         let output: String = unsafe { self.to_json() };
 
-        auto writer = file
+        let writer = file
             .writer()
             .expect("Failed to create writer for file");
 
@@ -315,4 +315,9 @@ impl JsonValue
         writer.write_line(output.as_str());
         writer.write_line("======================");
     }
+}
+
+// Public package boundary for applications that need an encoded JSON string.
+pub fn stringify(value: &JsonValue) -> String {
+    unsafe { return value.to_json(); }
 }

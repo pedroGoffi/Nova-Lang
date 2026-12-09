@@ -1,38 +1,52 @@
 use std::core::types::Size;
+use std::core::integer::Integer;
+use std::iter::traits::{Iterator, IteratorView};
 
-pub class Range { current: i64, end_value: i64, step_value: i64 }
+// A range is an owning iterator. Keeping the element type generic means
+// `0..5` preserves the integer type inferred from its bounds instead of
+// silently turning every loop variable into i64.
+pub class Range<T: Integer> {
+    current: T,
+    end_value: T,
+    step_value: T
+}
 
-impl Range {
-    pub static fn new(start: i64, end_value: i64) -> Self {
-        return new Range { current: start, end_value: end_value, step_value: 1 };
+impl<T: Integer> Range<T> {
+    pub static fn new(start: T, end_value: T) -> Self {
+        return new Range<T> { current: start, end_value: end_value, step_value: 1 };
     }
-    pub static fn stepped(start: i64, end_value: i64, step_value: i64) -> Self {
-        return new Range { current: start, end_value: end_value, step_value: step_value };
+    pub static fn stepped(start: T, end_value: T, step_value: T) -> Self {
+        return new Range<T> { current: start, end_value: end_value, step_value: step_value };
     }
-    pub fn has_next(self: &Range) -> bool {
+    pub fn has_next(self: &Range<T>) -> bool {
         if self.step_value < 0 { return self.current > self.end_value; }
         return self.current < self.end_value;
     }
-    pub fn next(self: &mut Range) -> i64 {
-        let value: i64 = self.current;
+    pub fn next_value(self: &mut Range<T>) -> T {
+        let value: T = self.current;
         self.current += self.step_value;
         return value;
     }
-    pub fn remaining(self: &Range) -> Size {
+    pub fn remaining(self: &Range<T>) -> Size {
         if !self.has_next() { return 0; }
         if self.step_value < 0 { return (self.current - self.end_value) as Size; }
         return (self.end_value - self.current) as Size;
     }
 }
 
-pub fn range(start: i64, end_value: i64) -> Range { return Range::new(start, end_value); }
+impl<T: Integer> Iterator for Range<T> {
+    type Item = T;
 
-//impl Iterator for Range {
-//    type Item = i64;
-//    fn has_next(self: &Range) -> bool { return self.has_next(); }
-//    fn next(self: &mut Range) -> i64 { return self.next(); }
-//}
-//
-//impl IteratorView for Range {
-//    fn has_next(self: &Range) -> bool { return self.has_next(); }
-//}
+    fn next(self: &mut Range<T>) -> Option<T> {
+        if !self.has_next() { return None; }
+        return Some(self.next_value());
+    }
+}
+
+impl<T: Integer> IteratorView for Range<T> {
+    fn is_empty(self: &Range<T>) -> bool { return !self.has_next(); }
+}
+
+pub fn range<T: Integer>(start: T, end_value: T) -> Range<T> {
+    return Range::new(start, end_value);
+}

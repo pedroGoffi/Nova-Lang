@@ -15,6 +15,8 @@ fn compute() -> i32 requires(telemetry) {
     return record(42);
 }
 
-fn main() -> i32 requires(telemetry) {
+class Application {
+    static fn main() -> i32 requires(telemetry) {
     return compute() - 42;
+}
 }

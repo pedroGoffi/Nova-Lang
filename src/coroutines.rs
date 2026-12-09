@@ -247,6 +247,23 @@ fn expand(items: Vec<Item>) -> Result<Vec<Item>, String> {
                     wrapper
                 });
             }
+            Item::Struct(mut structure) => {
+                for method in &mut structure.methods {
+                    if !matches!(method.mode, FunctionMode::Normal) {
+                        return Err(format!(
+                            "method '{}': coroutine methods are not supported in Nova class bodies yet",
+                            method.name
+                        ));
+                    }
+                    statements(&mut method.body, &FunctionMode::Normal)?;
+                }
+                let item = Item::Struct(structure);
+                output.push(if public {
+                    Item::Public(Box::new(item))
+                } else {
+                    item
+                });
+            }
             Item::Impl(mut block) => {
                 for method in &mut block.methods {
                     if !matches!(method.mode, FunctionMode::Normal) {
@@ -523,6 +540,11 @@ fn runtime_calls_and_declarations(
             }
             Item::Impl(block) => {
                 for method in &block.methods {
+                    calls_in_statements(&method.body, calls);
+                }
+            }
+            Item::Struct(structure) => {
+                for method in &structure.methods {
                     calls_in_statements(&method.body, calls);
                 }
             }

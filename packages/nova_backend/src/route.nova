@@ -1,0 +1,90 @@
+use std::collections::vec::Vec;
+use std::text::string::String;
+use super::application::Application;
+use super::http::request::Request;
+use super::http::response::ResponseWriter;
+use super::router::RegisteredRoute;
+
+pub class RouteGroup {
+    prefix: String,
+    routes: Vec<RegisteredRoute>
+}
+
+impl RouteGroup {
+    pub static fn new(prefix: str) -> Self {
+        return new RouteGroup {
+            prefix: String::from(prefix),
+            routes: Vec::new::<RegisteredRoute>()
+        };
+    }
+
+    fn full_path(self: &RouteGroup, path: str) -> String {
+        return format!("{}{path}", self.prefix.as_str());
+    }
+
+    pub fn get(self: &mut RouteGroup, path: str, handler: fn(&Request, &mut ResponseWriter) -> ()) -> () {
+        let full_path = self.full_path(path);
+        self.routes.push(RegisteredRoute::new("GET", full_path.as_str(), handler));
+        return;
+    }
+
+    pub fn middleware(self: &mut RouteGroup, guard: fn(&Request) -> bool, path: str, handler: fn(&Request, &mut ResponseWriter) -> ()) -> () {
+        let full_path = self.full_path(path);
+        self.routes.push(RegisteredRoute::guarded("GET", full_path.as_str(), guard, handler));
+        return;
+    }
+
+    pub fn middleware_post(self: &mut RouteGroup, guard: fn(&Request) -> bool, path: str, handler: fn(&Request, &mut ResponseWriter) -> ()) -> () {
+        let full_path = self.full_path(path);
+        self.routes.push(RegisteredRoute::guarded("POST", full_path.as_str(), guard, handler));
+        return;
+    }
+
+    pub fn post(self: &mut RouteGroup, path: str, handler: fn(&Request, &mut ResponseWriter) -> ()) -> () {
+        let full_path = self.full_path(path);
+        self.routes.push(RegisteredRoute::new("POST", full_path.as_str(), handler));
+        return;
+    }
+
+    pub fn finish(self: RouteGroup, app: &mut Application) -> () {
+        app.mount_routes(self.routes);
+        return;
+    }
+}
+
+// Laravel-like route facade. The application instance is explicit because
+// Nova does not hide mutable global state behind a runtime singleton.
+pub class Route {
+    pub static fn get(app: &mut Application, path: str, handler: fn(&Request, &mut ResponseWriter) -> ()) -> () {
+        app.get(path, handler);
+        return;
+    }
+
+    pub static fn post(app: &mut Application, path: str, handler: fn(&Request, &mut ResponseWriter) -> ()) -> () {
+        app.post(path, handler);
+        return;
+    }
+
+    pub static fn put(app: &mut Application, path: str, handler: fn(&Request, &mut ResponseWriter) -> ()) -> () {
+        app.put(path, handler);
+        return;
+    }
+
+    pub static fn middleware(app: &mut Application, guard: fn(&Request) -> bool, path: str, handler: fn(&Request, &mut ResponseWriter) -> ()) -> () {
+        app.get_with(path, guard, handler);
+        return;
+    }
+
+    pub static fn middleware_post(app: &mut Application, guard: fn(&Request) -> bool, path: str, handler: fn(&Request, &mut ResponseWriter) -> ()) -> () {
+        app.post_with(path, guard, handler);
+        return;
+    }
+
+    pub static fn group(app: &mut Application, prefix: str, register: fn(RouteGroup) -> RouteGroup) -> () {
+        let group = RouteGroup::new(prefix);
+        let callback = register;
+        let configured = callback(group);
+        configured.finish(app);
+        return;
+    }
+}

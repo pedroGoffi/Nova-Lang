@@ -15,16 +15,24 @@ impl Reader {
     static fn new(descriptor: i32) -> Self {
         return new Reader { descriptor: descriptor };
     }
+
+    // Go-like stream factories. Reader keeps the descriptor as an implementation
+    // detail while callers program against the object returned by stdin().
+    static fn stdin() -> Self {
+        return Reader::new(0);
+    }
+
     [[unsafe]] fn read_raw(self: &Reader, destination: *mut u8, capacity: Size) -> i64 {
         unsafe { return read_fd(self.descriptor, destination, capacity); }
     }
 
-    // High-level convenience API. The raw pointer-based operation remains
-    // available through Read::read for callers that manage their own buffer.
-    fn read_string(self: Reader) -> std::text::string::String {
+    // High-level convenience API. It mirrors the common Go usage pattern while
+    // keeping the pointer-based Read::read method available for reusable buffers.
+    // A borrowed receiver also works for a Reader stored inside another object.
+    fn read_text(self: &Reader) -> std::text::string::String {
         let capacity: Size = 4096;
         let buffer: *mut u8 = unsafe { raw::alloc_elements::<u8>(capacity) };
-        let count: i64 = unsafe { self.read_raw(buffer, capacity - 1) - 1 };
+        let count: i64 = unsafe { self.read_raw(buffer, capacity - 1) };
         if count < 0 {
             unsafe { raw::deallocate_bytes(buffer); }
             return std::text::string::String::new();
@@ -37,11 +45,26 @@ impl Reader {
         return result;
     }
 
-    fn prompt_read_string(self: Self, prompt: str) -> std::text::string::String 
-    {
+    // Keep temporaries ergonomic: `io::stdin().read()` cannot be implicitly
+    // borrowed by the surface checker, so it selects this value overload.
+    fn read(self: Reader) -> std::text::string::String {
+        return self.read_text();
+    }
+
+    fn read(self: &Reader) -> std::text::string::String {
+        return self.read_text();
+    }
+
+    // Backwards-compatible spelling for callers that want to make ownership
+    // of the returned text explicit in the call site.
+    fn read_string(self: &Reader) -> std::text::string::String {
+        return self.read_text();
+    }
+
+    fn prompt_read_string(self: &Reader, prompt: str) -> std::text::string::String {
         print!("{}", prompt);
-        self.read_string()
-    }    
+        return self.read_text();
+    }
 }
 
 impl Read for Reader {
@@ -53,4 +76,4 @@ impl Read for Reader {
     }
 }
 
-let stdin: Reader = Reader::new(0);
+let stdin: Reader = Reader::stdin();

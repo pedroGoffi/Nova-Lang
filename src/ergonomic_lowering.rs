@@ -822,6 +822,7 @@ impl Lowerer {
             Stmt::FieldSet {
                 root,
                 field,
+                index,
                 op,
                 value,
             } => self.value(
@@ -830,6 +831,7 @@ impl Lowerer {
                     let mut out = vec![Stmt::FieldSet {
                         root: root.clone(),
                         field: field.clone(),
+                        index: index.clone(),
                         op,
                         value: v,
                     }];
@@ -1030,6 +1032,19 @@ fn items(items: &mut [Item]) -> Result<(), String> {
             }
             Item::Impl(block) => {
                 for method in &mut block.methods {
+                    let mut lowerer = Lowerer::new(&method.result);
+                    if let Some(Stmt::Tail(expression)) = method.body.last() {
+                        if Lowerer::any_marker(expression) {
+                            if let Some(Stmt::Tail(expression)) = method.body.pop() {
+                                method.body.push(Stmt::Return(Some(expression)));
+                            }
+                        }
+                    }
+                    method.body = lowerer.sequence(std::mem::take(&mut method.body), None)?;
+                }
+            }
+            Item::Struct(structure) => {
+                for method in &mut structure.methods {
                     let mut lowerer = Lowerer::new(&method.result);
                     if let Some(Stmt::Tail(expression)) = method.body.last() {
                         if Lowerer::any_marker(expression) {

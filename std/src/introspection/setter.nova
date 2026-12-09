@@ -4,7 +4,7 @@ use std::introspection::meta::Type;
 
 pub annotation Setters (
 
-) on struct, class;
+) on class;
 
 #[processor(Setters)]
 fn add_setter(

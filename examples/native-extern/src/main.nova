@@ -1,9 +1,11 @@
 
 extern fn nova_native_add(left: i32, right: i32) -> i32;
 extern fn strlen(x: str) -> i64;
-fn main() -> i32 {
+class Application {
+    static fn main() -> i32 {
     let str = "hello, world!\n";
     let x = strlen(str);
     println!("len({str}) = {x}\n");
     return nova_native_add(20, 22) - 42;
+}
 }

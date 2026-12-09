@@ -516,6 +516,14 @@ impl Binder {
                 Item::Namespace { name, items } => {
                     self.items(items, &qualified(namespace, name))?
                 }
+                Item::Struct(structure) => {
+                    for method in &mut structure.methods {
+                        for parameter in &mut method.params {
+                            parameter.default = None;
+                        }
+                        self.statements(&mut method.body, namespace)?;
+                    }
+                }
                 Item::Function(function) => {
                     for parameter in &mut function.params {
                         parameter.default = None;

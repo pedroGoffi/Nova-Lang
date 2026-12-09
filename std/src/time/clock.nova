@@ -1,2 +1,26 @@
 use std::core::types::Millis;
-pub fn now_millis() -> Millis { return 0; }
+use std::core::types::Micros;
+
+// Linux/POSIX timespec layout: two native signed 64-bit fields. The monotonic
+// clock is used for elapsed durations, so wall-clock adjustments cannot make
+// a request appear to take a negative amount of time.
+#[repr(C)]
+class ClockTimespec {
+    seconds: i64,
+    nanoseconds: i64
+}
+
+pub fn now_micros() -> Micros {
+    let mut stamp = new ClockTimespec { seconds: 0, nanoseconds: 0 };
+    let status = unsafe {
+        let destination: *mut ClockTimespec = &mut stamp;
+        std::abi::llvm::clock_gettime(1, destination as (*mut u8))
+    };
+    if status != 0 { return 0; }
+    return (stamp.seconds as Micros) * 1000000
+        + (stamp.nanoseconds as Micros) / 1000;
+}
+
+pub fn now_millis() -> Millis {
+    return now_micros() / 1000;
+}

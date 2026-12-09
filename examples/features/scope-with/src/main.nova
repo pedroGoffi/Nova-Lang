@@ -1,19 +1,20 @@
 import std;
 
-struct Pair { left: i32, right: i32 }
+class Pair { left: i32, right: i32 }
 
-fn main() -> i32 {
+class Application {
+    static fn main() -> i32 {
     // with exposes the receiver as it inside a scoped expression.
     let pair = new Pair { left: 20, right: 22 };
     let new_pair = pair.let {
         it.left = 67;
         it
     };
-    let total: i32 = with(pair) { return it.left + it.right; };
-
-    println!("pair.left = {pair.left}");
-    println!("pair.right = {pair.right}");
+    println!("pair.left = {new_pair.left}");
+    println!("pair.right = {new_pair.right}");
     println!("new_pair.left = {new_pair.left}");
+    let total: i32 = with(new_pair) { return it.left + it.right; };
     
     return total - 42;
+}
 }

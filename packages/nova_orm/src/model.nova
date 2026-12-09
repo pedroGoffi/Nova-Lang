@@ -1,0 +1,92 @@
+use std::introspection::meta::Type;
+
+// Entity metadata is compile-time only. It generates ordinary static methods,
+// including a typed row mapper, so repositories do not pay for reflection.
+pub annotation Entity(table: str = "") on class;
+
+#[processor(Entity)]
+fn add_entity_metadata(target: &mut Type, config: Entity) -> std::introspection::meta::MetaDecl {
+    let table = if config.has_arg("table") {
+        config.string_arg("table")
+    } else {
+        target.name
+    };
+    let mut columns = "";
+    for field in target.fields {
+        if columns == "" {
+            columns = field.name;
+        } else {
+            columns = format!("${columns},${field.name}");
+        }
+    }
+
+    let table_method = quote static fn table_name() -> str {
+        return "${table}";
+    };
+    target.members.add(table_method);
+
+    let columns_method = quote static fn columns() -> str {
+        return "${columns}";
+    };
+    target.members.add(columns_method);
+
+    let select_method = quote static fn select_sql() -> str {
+        return "SELECT ${columns} FROM ${table}";
+    };
+    target.members.add(select_method);
+
+    let mut initializer = std::introspection::meta::struct_init(target);
+    let mut index: i64 = 0;
+    for field in target.fields {
+        let integer = std::introspection::meta::field_type_name(field) == "i64";
+        let boolean = std::introspection::meta::field_type_name(field) == "bool";
+        let text = std::introspection::meta::field_type_name(field)
+            == "std::text::string::String";
+        std::introspection::meta::require(
+            integer || boolean || text,
+            format!("@Entity does not know how to map field ${field.name}")
+        );
+        let accessor = if integer {
+            std::introspection::meta::method_call1(
+                std::introspection::meta::variable("row"),
+                "require_integer",
+                std::introspection::meta::int_expr(index)
+            )
+        } else if boolean {
+            std::introspection::meta::method_call1(
+                std::introspection::meta::variable("row"),
+                "require_boolean",
+                std::introspection::meta::int_expr(index)
+            )
+        } else {
+            std::introspection::meta::method_call1(
+                std::introspection::meta::variable("row"),
+                "require_text",
+                std::introspection::meta::int_expr(index)
+            )
+        };
+        initializer = std::introspection::meta::init_field(
+            initializer,
+            std::introspection::meta::field_name(field),
+            accessor
+        );
+        index = index + 1;
+    }
+
+    let mut implementation = std::introspection::meta::impl_for(target);
+    let mut from_row = std::introspection::meta::function(
+        "from_row",
+        std::introspection::meta::type_ref(target),
+        initializer
+    );
+    from_row = std::introspection::meta::parameter(
+        from_row,
+        "row",
+        std::introspection::meta::reference(
+            std::introspection::meta::type_named("std::database::postgres::Row")
+        )
+    );
+    from_row = std::introspection::meta::static_method(from_row);
+    implementation = std::introspection::meta::method(implementation, from_row);
+    return implementation;
+}

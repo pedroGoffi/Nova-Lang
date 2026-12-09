@@ -1,125 +1,43 @@
+import std;
+import nova_backend;
 
-use std::collections::vec::Vec;
-use std::text::string::String;
+use nova_backend::http::request::HttpRequest;
+use nova_backend::http::response::ResponseWriter;
+use nova_backend::spring::{
+    SpringBootApplication,
+    RestController,
+    GetMapping,
+    Service,
+    Repository
+};
+use nova_orm::model::Entity;
 
-enum Inst {
-    PUSH_I64(i64),
-    PUSH_STRING(String),
-    ADD_I64,
-    DUMP,
-    DUMP_STRING,
-    HALT
+// The ORM owns the schema metadata; the Nova processor turns it into static
+// methods without runtime reflection.
+@Entity(table="accounts")
+class Account {
+    id: i64,
+    name: std::text::string::String
 }
 
-enum StackVal {
-    INT(i64),
-    STR(String)
-}
+@Repository(name="account")
+class AccountRepository {}
 
-fn main(args: Args) -> i32
-{
-    let mut program = new Vec<Inst>{ length: 0 };
-    let mut stack = new Vec<StackVal>{ length: 0 };
+@Service
+class AccountService {}
 
-    // Build program
-    program.push(Inst::PUSH_I64(34));
-    program.push(Inst::PUSH_I64(35));
-    program.push(Inst::ADD_I64);
-    program.push(Inst::DUMP);
+@RestController(path="/accounts")
+class AccountController {}
 
-    program.push(Inst::PUSH_STRING(
-        String::from("This is the addition of 34+35!")
-    ));
-    program.push(Inst::DUMP_STRING);
-
-    program.push(Inst::HALT);
-
-    // Virtual machine
-    let mut ip = 0;
-
-    println!("Starting VM");
-
-    while true {
-        let inst = program.get(ip);
-
-        match inst {
-            Inst::PUSH_I64(value) => {
-                stack.push(StackVal::INT(value));
-            }
-
-            Inst::PUSH_STRING(value) => {
-                stack.push(StackVal::STR(value));
-            }
-
-            Inst::ADD_I64 => {
-                let rhs = stack.pop();
-                let lhs = stack.pop();
-
-                let mut a: i64 = 0;
-                let mut b: i64 = 0;
-
-                match lhs {
-                    StackVal::INT(value) => {
-                        a = value;
-                    }
-                    _ => {
-                        println!("VM ERROR: Expected INT for lhs");
-                        return 1;
-                    }
-                }
-
-                match rhs {
-                    StackVal::INT(value) => {
-                        b = value;
-                    }
-                    _ => {
-                        println!("VM ERROR: Expected INT for rhs");
-                        return 1;
-                    }
-                }
-
-                stack.push(StackVal::INT(a + b));
-            }
-
-            Inst::DUMP => {
-                let val = stack.pop();
-
-                match val {
-                    StackVal::INT(value) => {
-                        println!("STACK POP - {value}");
-                    }
-
-                    _ => {
-                        println!("VM ERROR: Expected INT");
-                        return 1;
-                    }
-                }
-            }
-
-            Inst::DUMP_STRING => {
-                let val = stack.pop();
-
-                match val {
-                    StackVal::STR(value) => {
-                        println!("STACK POP - {value}");
-                    }
-
-                    _ => {
-                        println!("VM ERROR: Expected STRING");
-                        return 1;
-                    }
-                }
-            }
-
-            Inst::HALT => {
-                break;
-            }
-        }
-
-        ip += 1;
+impl AccountController {
+    @GetMapping("/")
+    static fn list(request: &HttpRequest, response: &mut ResponseWriter) -> () {
+        response.text("accounts: ready");
+        return;
     }
-
-    println!("VM HALTED");
-
-    0
 }
+
+// The generated main starts the HTTP server after all controller routes have
+// been registered. With logs=true, every request is printed in the terminal.
+@SpringBootApplication(name="Nova Spring Basics", start=true, logs=true)
+class Application {}

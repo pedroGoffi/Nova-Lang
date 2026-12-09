@@ -4,28 +4,35 @@ use std::memory::arena::{Arena,ArenaId};
 use std::text::string::String;
 
 pub enum TokenKind { Eof, Identifier, Integer, String, Punctuation, Unknown }
-pub struct Token { pub kind: TokenKind, pub span: Span, pub text: String }
+pub class Token { pub kind: TokenKind, pub span: Span, pub text: String }
 
 pub class Lexer { source: String, file: FileId, cursor: u64 }
 impl Lexer {
     static fn new(file: FileId, source: str) -> Self { return new Lexer { source: String::from(source), file: file, cursor: 0 }; }
     fn next(self: &mut Lexer) -> Token {
-        while self.cursor < self.source.len() && (self.source.byte_at(self.cursor) == 32 || self.source.byte_at(self.cursor) == 10 || self.source.byte_at(self.cursor) == 9) { self.cursor += 1; }
-        if self.cursor >= self.source.len() { return new Token { kind: TokenKind::Eof, span: Span::new(self.file, self.cursor, self.cursor), text: String::new() }; }
-        let start = self.cursor; let byte = self.source.byte_at(self.cursor); self.cursor += 1;
+        // Keep the owning field behind a shared reference while advancing the
+        // cursor; class fields cannot be moved implicitly through a method
+        // receiver.
+        // Take a short-lived copy so the mutable cursor and the source value
+        // never overlap as an active borrow in the ownership pass.
+        let source = String::from(std::text::string::as_text(&self.source));
+        let file_index = self.file.index;
+        while self.cursor < source.len() && (source.byte_at(self.cursor) == 32 || source.byte_at(self.cursor) == 10 || source.byte_at(self.cursor) == 9) { self.cursor += 1; }
+        if self.cursor >= source.len() { return new Token { kind: TokenKind::Eof, span: Span::new(new FileId { index: file_index }, self.cursor, self.cursor), text: String::new() }; }
+        let start = self.cursor; let byte = source.byte_at(self.cursor); self.cursor += 1;
         let mut kind = TokenKind::Punctuation;
         if (byte >= 65 && byte <= 90) || (byte >= 97 && byte <= 122) || byte == 95 {
             kind = TokenKind::Identifier;
-            while self.cursor < self.source.len() {
-                let current = self.source.byte_at(self.cursor);
+            while self.cursor < source.len() {
+                let current = source.byte_at(self.cursor);
                 if !((current >= 65 && current <= 90) || (current >= 97 && current <= 122) || (current >= 48 && current <= 57) || current == 95) { break; }
                 self.cursor += 1;
             }
         } else if byte >= 48 && byte <= 57 {
             kind = TokenKind::Integer;
-            while self.cursor < self.source.len() && self.source.byte_at(self.cursor) >= 48 && self.source.byte_at(self.cursor) <= 57 { self.cursor += 1; }
+            while self.cursor < source.len() && source.byte_at(self.cursor) >= 48 && source.byte_at(self.cursor) <= 57 { self.cursor += 1; }
         }
-        return new Token { kind: kind, span: Span::new(self.file, start, self.cursor), text: self.source.substring(start, self.cursor - start) };
+        return new Token { kind: kind, span: Span::new(new FileId { index: file_index }, start, self.cursor), text: source.substring(start, self.cursor - start) };
     }
     fn tokenize(self: &mut Lexer) -> Vec<Token> {
         let mut result = Vec::new::<Token>();
@@ -39,7 +46,7 @@ impl Lexer {
     }
 }
 
-pub struct AstNode { pub span: Span, pub kind: u64 }
+pub class AstNode { pub span: Span, pub kind: u64 }
 pub class AstArena { nodes: Arena<AstNode> }
 impl AstArena {
     static fn new() -> Self { return new AstArena { nodes: Arena::new::<AstNode>() }; }

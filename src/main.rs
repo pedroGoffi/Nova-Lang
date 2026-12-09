@@ -2,6 +2,7 @@ mod ast;
 mod call_arguments;
 mod codegen;
 mod compile_helpers;
+mod comptime;
 mod concepts;
 mod concurrency;
 mod consteval;
@@ -274,12 +275,12 @@ fn options(args: &[String]) -> Result<Options, String> {
 fn require_main(hir: &hir::Program) -> Result<(), String> {
     use crate::types::{Primitive, TypeKind};
     const EXPECTED: &str =
-        "entry point must be fn main() -> i32 or fn main(argc: i32, argv: *const *const u8) -> i32";
+        "entry point must be class static fn main() -> i32 or class static fn main(args: Args) -> i32";
     let f = hir
         .functions
         .iter()
         .find(|f| f.name == "main" && matches!(f.kind, hir::FunctionKind::Defined))
-        .ok_or("build/run requires fn main() -> i32 or fn main(argc: i32, argv: *const *const u8) -> i32")?;
+        .ok_or("build/run requires a class static fn main() -> i32 or class static fn main(args: Args) -> i32")?;
     if f.result != hir.types.i32() {
         return Err(EXPECTED.into());
     }
@@ -321,8 +322,11 @@ fn needs_crypto_runtime(ir: &str) -> bool {
         .any(|line| line.contains("call ") && line.contains("@__nova_std__old__crypto____"))
 }
 fn needs_postgres_runtime(ir: &str) -> bool {
-    ir.lines()
-        .any(|line| line.contains("call ") && line.contains("@__nova_std__postgres____pg_"))
+    ir.lines().any(|line| {
+        line.contains("call ")
+            && (line.contains("@__nova_postgres____pg_")
+                || line.contains("@__nova_std__postgres____pg_"))
+    })
 }
 // A declaration in embedded STD is not enough to pull a native C module
 // into the executable. An actual IR reference (including address-taken FFI
@@ -641,6 +645,15 @@ fn unapproved_foreign_symbols(ir: &str, declared_externs: &[String]) -> Vec<Stri
                 && !symbol.starts_with("__nova_std__coro____")
                 && !symbol.starts_with("__nova_std__task____")
                 && !symbol.starts_with("__nova_std__generator____")
+                // Reviewed libpq adapter exported by runtime/nova_postgres.c.
+                // The two spellings cover direct std loading and dependency
+                // namespace normalization in older package graphs.
+                && !symbol.starts_with("__nova_postgres____")
+                && !symbol.starts_with("__nova_std__postgres____")
+                // Native `raises` uses the platform's non-local control-flow
+                // primitives in compiler-generated IR. They are part of
+                // Nova's reviewed exception ABI, never user-imported symbols.
+                && !matches!(symbol.as_str(), "setjmp" | "longjmp" | "abort")
                 && symbol != "malloc"
                 && symbol != "free"
         })
@@ -688,6 +701,16 @@ fn build_fingerprint(ir: &str, output: &Path, options: &Options) -> Result<Strin
         let runtime = Path::new(env!("CARGO_MANIFEST_DIR")).join("runtime/nova_atomics.c");
         let bytes = fs::read(&runtime).map_err(|e| format!("{}: {e}", runtime.display()))?;
         payload.push_str(&fingerprint_bytes(&bytes));
+    }
+    if needs_postgres_runtime(ir) {
+        let runtime = Path::new(env!("CARGO_MANIFEST_DIR")).join("runtime/nova_postgres.c");
+        let bytes = fs::read(&runtime).map_err(|e| format!("{}: {e}", runtime.display()))?;
+        payload.push_str(&fingerprint_bytes(&bytes));
+        let libpq = Command::new("pkg-config")
+            .args(["--modversion", "libpq"])
+            .output()
+            .map_err(|e| format!("unable to query libpq version: {e}"))?;
+        payload.push_str(&String::from_utf8_lossy(&libpq.stdout));
     }
     // Native inputs are part of the cache key: replacing a .a/.so must relink.
     for archive in &options.link_static {
@@ -754,21 +777,17 @@ fn build(ir: &str, output: &Path, options: &Options) -> Result<(), String> {
     {
         return Err("Windows ABI cannot be linked into a Linux executable".into());
     }
-    // The old JSON/String resource ABI is no longer a runtime-selection
-    // switch. Reachable unresolved symbols are diagnosed by the native linker;
-    // this allows ordinary extern-backed runtime adapters (e.g. atomics) to
-    // coexist with the LLVM/Nova standard library.
-    let remaining = [
-        ("legacy crypto ABI", needs_crypto_runtime(ir)),
-        ("PostgreSQL legacy ABI", needs_postgres_runtime(ir)),
-        ("legacy network ABI", needs_net_runtime(ir)),
-    ]
-    .into_iter()
-    .filter_map(|(name, present)| present.then_some(name))
-    .collect::<Vec<_>>();
+    // The PostgreSQL driver is an explicit, reviewed native boundary. It is
+    // linked lazily only when a reachable ORM/driver call is emitted; merely
+    // importing std never adds libpq to an executable.
+    let remaining = [("legacy crypto ABI", needs_crypto_runtime(ir)),
+        ("legacy network ABI", needs_net_runtime(ir))]
+        .into_iter()
+        .filter_map(|(name, present)| present.then_some(name))
+        .collect::<Vec<_>>();
     if !remaining.is_empty() {
         return Err(format!(
-            "error[NOVA-RT000]: runtime C was removed; remaining dependencies: {}. Use Nova STD/LLVM implementations or replace this feature before linking.",
+            "error[NOVA-RT000]: removed runtime dependencies: {}. Use the reviewed Nova STD/LLVM implementations.",
             remaining.join(", ")
         ));
     }
@@ -834,6 +853,26 @@ fn build(ir: &str, output: &Path, options: &Options) -> Result<(), String> {
             .arg(runtime)
             .arg("-x")
             .arg("none");
+    }
+    if needs_postgres_runtime(ir) {
+        let runtime = Path::new(env!("CARGO_MANIFEST_DIR")).join("runtime/nova_postgres.c");
+        let cflags = Command::new("pkg-config")
+            .args(["--cflags", "libpq"])
+            .output()
+            .map_err(|e| format!("unable to query libpq compiler flags: {e}"))?;
+        if !cflags.status.success() {
+            return Err("libpq development files are required for PostgreSQL support (pkg-config libpq failed)".into());
+        }
+        command
+            .arg("-std=c11")
+            .arg("-pthread")
+            .args(String::from_utf8_lossy(&cflags.stdout).split_whitespace())
+            .arg("-x")
+            .arg("c")
+            .arg(runtime)
+            .arg("-x")
+            .arg("none")
+            .arg("-lpq");
     }
     if ir.contains("@pthread_create(") || ir.contains("@pthread_join(") {
         command.arg("-pthread");
@@ -960,6 +999,9 @@ fn compile_package_artifacts(input: &Path, opts: &Options) -> Result<PathBuf, St
         .map_err(|e| diagnostics::semantic_with_context(&e, &sources, input, "package HIR"))?;
     let mir = mir::lower(&hir).map_err(|e| {
         diagnostics::pipeline_error("NOVA-PKG001", &e, &sources, input, "package MIR")
+    })?;
+    let mir = comptime::lower(mir).map_err(|e| {
+        diagnostics::pipeline_error("NOVA-CTFE001", &e, &sources, input, "lowered comptime")
     })?;
     let llvm_ir = codegen::generate_reachable(&mir, true);
 
@@ -1088,6 +1130,9 @@ fn compile_executable(input: &Path, output: &Path, opts: &Options) -> Result<(),
         .map_err(|e| diagnostics::semantic_with_context(&e, &sources, input, "hir"))?;
     let mir = mir::lower(&hir)
         .map_err(|e| diagnostics::pipeline_error("NOVA-IR001", &e, &sources, input, "mir"))?;
+    let mir = comptime::lower(mir).map_err(|e| {
+        diagnostics::pipeline_error("NOVA-CTFE001", &e, &sources, input, "lowered comptime")
+    })?;
     require_main(&hir)?;
     if let Some(parent) = output.parent() {
         if !parent.as_os_str().is_empty() {
@@ -1335,7 +1380,10 @@ fn execute() -> Result<(), String> {
             .map_err(|e| diagnostics::semantic_with_context(&e, &sources, &path, "surface"))?;
         let hir = hir::lower(&ast)
             .map_err(|e| diagnostics::semantic_with_context(&e, &sources, &path, "hir"))?;
-        let _ = mir::lower(&hir)
+        let _ =
+            comptime::lower(mir::lower(&hir).map_err(|e| {
+                diagnostics::pipeline_error("NOVA-IR001", &e, &sources, &path, "mir")
+            })?)
             .map_err(|e| diagnostics::pipeline_error("NOVA-IR001", &e, &sources, &path, "mir"))?;
         println!(
             "Nova lint: {} warning(s)",
@@ -1461,6 +1509,9 @@ fn execute() -> Result<(), String> {
     }
     let mir = mir::lower(&hir)
         .map_err(|e| diagnostics::pipeline_error("NOVA-IR001", &e, &sources, &path, "mir"))?;
+    let mir = comptime::lower(mir).map_err(|e| {
+        diagnostics::pipeline_error("NOVA-CTFE001", &e, &sources, &path, "lowered comptime")
+    })?;
     if command == "dump-mir" {
         println!("{mir:#?}");
         return Ok(());
@@ -1565,7 +1616,7 @@ mod tests {
             .map_err(|e| format!("syntax: {e}"))?;
         let surface = surface::lower(&parsed)?;
         let hir = hir::lower(&surface)?;
-        let mir = mir::lower(&hir)?;
+        let mir = comptime::lower(mir::lower(&hir)?)?;
         Ok(codegen::generate(&mir))
     }
     fn compile_reachable(source: &str) -> Result<String, String> {
@@ -1574,7 +1625,7 @@ mod tests {
             .map_err(|e| format!("syntax: {e}"))?;
         let surface = surface::lower(&parsed)?;
         let hir = hir::lower(&surface)?;
-        let mir = mir::lower(&hir)?;
+        let mir = comptime::lower(mir::lower(&hir)?)?;
         Ok(codegen::generate_reachable(&mir, false))
     }
 
@@ -1713,7 +1764,7 @@ mod tests {
             let surface = surface::lower(&ast).unwrap();
             let high = hir::lower(&surface).unwrap();
             require_main(&high).unwrap();
-            let low = mir::lower(&high).unwrap();
+            let low = comptime::lower(mir::lower(&high).unwrap()).unwrap();
             let llvm = codegen::generate(&low);
             if source.contains("argc:") {
                 assert!(
@@ -2713,7 +2764,7 @@ fn main() -> i32 {
         let program = package::load(std::path::Path::new("examples/packages/std_demo")).unwrap();
         let lowered = surface::lower(&program).unwrap();
         let high = hir::lower(&lowered).unwrap();
-        let low = mir::lower(&high).unwrap();
+        let low = comptime::lower(mir::lower(&high).unwrap()).unwrap();
         let llvm = codegen::generate(&low);
         // Builder is ordinary Nova code, not an external native-string ABI.
         assert!(llvm.contains("std__old__builder__StringBuilder__to_string"));
@@ -2787,7 +2838,7 @@ mod foreign_import_stage14_tests {
             "  ret i32 0\n}\n",
         );
         assert_eq!(reachable_foreign_symbols(program), vec!["write"]);
-        assert!(unapproved_foreign_symbols(program).is_empty());
+        assert!(unapproved_foreign_symbols(program, &[]).is_empty());
         let opts = options(&["--deny-all-extern".to_string()]).unwrap();
         assert!(opts.deny_all_extern);
     }

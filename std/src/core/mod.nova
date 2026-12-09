@@ -5,6 +5,7 @@ use std::core::types::Size;
 use std::core::types::Word;
 
 pub mod types;
+pub mod object;
 pub mod value;
 pub mod control;
 pub mod option;

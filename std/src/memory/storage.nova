@@ -68,7 +68,7 @@ impl<T> Resizable for Storage<T> {
 
 // Reusable typed allocation metadata for Vec, String and arena types. It owns
 // slots, but not initialized values; the owning collection tracks initialized len.
-pub struct RawStorage<T> { data: *mut T, capacity: Size }
+pub class RawStorage<T> { data: *mut T, capacity: Size }
 
 pub fn new_storage<T>() -> RawStorage<T> {
     unsafe {

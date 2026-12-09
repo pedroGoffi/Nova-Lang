@@ -14,11 +14,13 @@ const CLASS: i64 = 4;
 const BEGIN: i64 = 5;
 const END: i64 = 6;
 
-pub struct Match { start: u64, end: u64 }
+pub class Match { start: u64, end: u64 }
 
 impl Match {
-    fn len(self: &Match) -> u64 { return self.end - self.start; }
-    fn is_empty(self: &Match) -> bool { return self.start == self.end; }
+    pub fn start(self: &Match) -> u64 { return self.start; }
+    pub fn end(self: &Match) -> u64 { return self.end; }
+    pub fn len(self: &Match) -> u64 { return self.end - self.start; }
+    pub fn is_empty(self: &Match) -> bool { return self.start == self.end; }
 }
 
 pub class RegexError { value: str }
@@ -30,7 +32,7 @@ impl RegexError {
     fn to_string(self: &RegexError) -> str { return self.value; }
 }
 
-struct Fragment { start: i64, out_head: i64 }
+class Fragment { start: i64, out_head: i64 }
 
 impl Fragment {
     static fn new(start: i64, out_head: i64) -> Self {
@@ -102,8 +104,14 @@ impl Parser {
         let mut slot = head;
         while slot >= 0 {
             let state = slot / 2;
-            let following = if slot % 2 == 0 { self.first.get(state) } else { self.second.get(state) };
-            if slot % 2 == 0 { self.first.set(state, target); } else { self.second.set(state, target); }
+            let mut following: i64 = -1;
+            if slot % 2 == 0 {
+                following = self.first.get(state);
+                self.first.set(state, target);
+            } else {
+                following = self.second.get(state);
+                self.second.set(state, target);
+            }
             slot = following;
         }
         return;
@@ -114,9 +122,12 @@ impl Parser {
         let mut slot = left;
         while true {
             let state = slot / 2;
-            let following = if slot % 2 == 0 { self.first.get(state) } else { self.second.get(state) };
+            let mut following: i64 = -1;
+            if slot % 2 == 0 { following = self.first.get(state); }
+            else { following = self.second.get(state); }
             if following < 0 {
-                if slot % 2 == 0 { self.first.set(state, right); } else { self.second.set(state, right); }
+                if slot % 2 == 0 { self.first.set(state, right); }
+                else { self.second.set(state, right); }
                 return left;
             }
             slot = following;
@@ -135,7 +146,9 @@ impl Parser {
             self.take();
             let right = self.sequence();
             let state = self.state(SPLIT, 0, left.start, right.start);
-            left = Fragment::new(state, self.join(left.out_head, right.out_head));
+            let out_head = self.join(left.out_head, right.out_head);
+            left.start = state;
+            left.out_head = out_head;
         }
         return left;
     }
@@ -147,10 +160,16 @@ impl Parser {
             let next_value = self.peek();
             if next_value < 0 || next_value == 41 || next_value == 124 { break; }
             let item = self.repeat();
-            if !present { result = item; present = true; }
+            if !present {
+                // Fragment is a class value now; update its state in place
+                // instead of overwriting a live owned object.
+                result.start = item.start;
+                result.out_head = item.out_head;
+                present = true;
+            }
             else {
                 self.patch(result.out_head, item.start);
-                result = Fragment::new(result.start, item.out_head);
+                result.out_head = item.out_head;
             }
         }
         return result;
@@ -200,7 +219,13 @@ impl Parser {
             let digit = value >= 48 && value <= 57;
             let word = digit || (value >= 65 && value <= 90) || (value >= 97 && value <= 122) || value == 95;
             let space = value == 32 || value == 9 || value == 10 || value == 13 || value == 12 || value == 11;
-            let yes = if kind == 1 { digit } else if kind == 2 { !digit } else if kind == 3 { word } else if kind == 4 { !word } else if kind == 5 { space } else { !space };
+            let mut yes: bool = false;
+            if kind == 1 { yes = digit; }
+            else if kind == 2 { yes = !digit; }
+            else if kind == 3 { yes = word; }
+            else if kind == 4 { yes = !word; }
+            else if kind == 5 { yes = space; }
+            else { yes = !space; }
             if yes { self.classes.set(base + value, 1); }
             value += 1;
         }
@@ -209,7 +234,8 @@ impl Parser {
 
     fn character_class(self: &mut Parser) -> Fragment {
         self.take();
-        let negate = if self.peek() == 94 { self.take(); true } else { false };
+        let mut negate = false;
+        if self.peek() == 94 { self.take(); negate = true; }
         let base = self.classes.count();
         let mut fill: i64 = 0;
         while fill < 256 { self.classes.push(0); fill += 1; }
@@ -242,7 +268,8 @@ impl Parser {
         if negate {
             let mut value: i64 = 0;
             while value < 256 {
-                let toggled = if self.classes.get(base + value) == 0 { 1 } else { 0 };
+                let mut toggled: i64 = 0;
+                if self.classes.get(base + value) == 0 { toggled = 1; }
                 self.classes.set(base + value, toggled);
                 value += 1;
             }
@@ -269,11 +296,11 @@ impl Parser {
         if value == 46 { let state = self.state(ANY, 0, -1, -1); return Fragment::new(state, state * 2); }
         if value == 94 { let state = self.state(BEGIN, 0, -1, -1); return Fragment::new(state, state * 2); }
         if value == 36 { let state = self.state(END, 0, -1, -1); return Fragment::new(state, state * 2); }
-        let mut literal = value;
+        let mut lit = value;
         if value == 92 {
             if self.peek() < 0 { self.failed = true; return self.empty(); }
-            literal = self.take();
-            let kind = self.escaped_kind(literal);
+            lit = self.take();
+            let kind = self.escaped_kind(lit);
             if kind != 0 {
                 let base = self.classes.count(); let mut fill: i64 = 0;
                 while fill < 256 { self.classes.push(0); fill += 1; }
@@ -281,14 +308,14 @@ impl Parser {
                 let state = self.state(CLASS, base, -1, -1);
                 return Fragment::new(state, state * 2);
             }
-            if literal == 116 { literal = 9; }
-            else if literal == 114 { literal = 13; }
-            else if literal == 110 { literal = 10; }
-            else if literal == 102 { literal = 12; }
-            else if literal == 118 { literal = 11; }
-            else if !(literal == 46 || literal == 42 || literal == 43 || literal == 63 || literal == 40 || literal == 41 || literal == 91 || literal == 93 || literal == 123 || literal == 125 || literal == 94 || literal == 36 || literal == 124 || literal == 92) { self.failed = true; }
+            if lit == 116 { lit = 9; }
+            else if lit == 114 { lit = 13; }
+            else if lit == 110 { lit = 10; }
+            else if lit == 102 { lit = 12; }
+            else if lit == 118 { lit = 11; }
+            else if !(lit == 46 || lit == 42 || lit == 43 || lit == 63 || lit == 40 || lit == 41 || lit == 91 || lit == 93 || lit == 123 || lit == 125 || lit == 94 || lit == 36 || lit == 124 || lit == 92) { self.failed = true; }
         }
-        let state = self.state(BYTE, literal, -1, -1);
+        let state = self.state(BYTE, lit, -1, -1);
         return Fragment::new(state, state * 2);
     }
 }
@@ -334,7 +361,10 @@ impl Regex {
             index = level_start;
             while index < level_end {
                 let state = states.get(index); let kind = self.kinds.get(state);
-                let matches = if kind == BYTE { self.values.get(state) == byte } else if kind == ANY { byte != 10 } else if kind == CLASS { self.classes.get(self.values.get(state) + byte) != 0 } else { false };
+                let mut matches = false;
+                if kind == BYTE { matches = self.values.get(state) == byte; }
+                else if kind == ANY { matches = byte != 10; }
+                else if kind == CLASS { matches = self.classes.get(self.values.get(state) + byte) != 0; }
                 if matches { add_state(self, &mut states, &mut seen, generation, self.first.get(state), position + 1, length); }
                 index += 1;
             }
@@ -345,8 +375,10 @@ impl Regex {
         return None;
     }
 
-    fn find(self: &Regex, text: str) -> Option<Match> {
-        let length = core::text_size(text); let mut start: u64 = 0;
+    pub fn find_from(self: &Regex, text: str, offset: u64) -> Option<Match> {
+        let length = core::text_size(text);
+        if offset > length { return None; }
+        let mut start: u64 = offset;
         while start <= length {
             match self.match_from(text, start) {
                 Some(end) => { return Some(new Match { start: start, end: end }); }
@@ -357,11 +389,37 @@ impl Regex {
         return None;
     }
 
-    fn is_match(self: &Regex, text: str) -> bool {
+    pub fn find(self: &Regex, text: str) -> Option<Match> {
+        return self.find_from(text, 0);
+    }
+
+    pub fn find_all(self: &Regex, text: str) -> Vec<Match> {
+        let mut result = Vec::new::<Match>();
+        let length = core::text_size(text);
+        let mut offset: u64 = 0;
+        while offset <= length {
+            match self.find_from(text, offset) {
+                Some(found) => {
+                    let found_start = found.start;
+                    let found_end = found.end;
+                    result.push(found);
+                    if found_end > found_start { offset = found_end; }
+                    else {
+                        if found_end == length { break; }
+                        offset = found_end + 1;
+                    }
+                }
+                None => { break; }
+            }
+        }
+        return result;
+    }
+
+    pub fn is_match(self: &Regex, text: str) -> bool {
         match self.find(text) { Some(value) => { return true; } None => { return false; } }
     }
 
-    fn full_match(self: &Regex, text: str) -> bool {
+    pub fn full_match(self: &Regex, text: str) -> bool {
         match self.match_from(text, 0) {
             Some(end) => { return end == core::text_size(text); }
             None => { return false; }
@@ -385,4 +443,9 @@ pub fn compile(pattern: str) -> Result<Regex,RegexError> {
         classes: parser.classes, 
         start_state: fragment.start
     });
+}
+
+// Convenience constructor with the same validation as compile().
+pub fn new(pattern: str) -> Result<Regex,RegexError> {
+    return compile(pattern);
 }

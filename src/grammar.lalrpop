@@ -31,7 +31,7 @@ UnpublishedItem: Item = {
             name, generics:vec![], concept_bounds:vec![],
             fields:params.into_iter().map(|p| Field {
                 name:p.name, ty:p.ty, default:p.default, attributes:p.attributes
-            }).collect(),
+            }).collect(), methods:vec![],
             attributes:vec![Attribute {
                 name:"__nova_annotation".into(), args:targets.unwrap_or_default()
             }],
@@ -246,6 +246,8 @@ AnnotationArgument: String = {
     // identifier. Annotation keys are a distinct syntactic context:
     // @Service(scope = "singleton") must not turn `scope` into an Expr name.
     "scope" "=" <value:AnnotationValue> => format!("scope={value}"),
+    "path" "=" <value:AnnotationValue> => format!("path={value}"),
+    "annotation" "=" <value:AnnotationValue> => format!("annotation={value}"),
     <name:Ident> "=" <value:AnnotationValue> => format!("{name}={value}"),
     AnnotationValue,
     MetaAttributeArgument,
@@ -406,12 +408,29 @@ CapabilityClause: Vec<String> = {
 StructDef: Struct = {
     "struct" <header:TypeDeclName> <flags:CapabilityClause?> <parent:Parent?> "{" <fields:FieldList> "}"
         => Struct { name:header.0, generics:header.1, concept_bounds:header.2, fields,
+            methods: vec![],
             attributes:flags.map(|args|vec![Attribute{name:"capabilities".into(),args}]).unwrap_or_default(),
             is_class: false, parent },
-    "class" <header:TypeDeclName> <flags:CapabilityClause?> <parent:Parent?> "{" <fields:FieldList> "}"
-        => Struct { name:header.0, generics:header.1, concept_bounds:header.2, fields,
+    "class" <header:TypeDeclName> <flags:CapabilityClause?> <parent:Parent?> "{" <body:ClassBody> "}"
+        => Struct { name:header.0, generics:header.1, concept_bounds:header.2,
+            fields: body.0, methods: body.1,
             attributes:flags.map(|args|vec![Attribute{name:"capabilities".into(),args}]).unwrap_or_default(),
             is_class: true, parent },
+};
+ClassBody: (Vec<Field>,Vec<Function>) = {
+    <fields:FieldList> <methods:ClassFieldTail> => (fields, methods),
+    <methods:ClassMethods> => (vec![], methods),
+};
+ClassFieldTail: Vec<Function> = {
+    ";" <methods:ClassMethods?> => methods.unwrap_or_default(),
+    => vec![],
+};
+ClassMethods: Vec<Function> = {
+    <first:Method> <rest:Method*> => {
+        let mut methods = vec![first];
+        methods.extend(rest);
+        methods
+    },
 };
 FieldList: Vec<Field> = {
     <fields:(Field ",")*> <last:Field?> => {
@@ -423,7 +442,12 @@ FieldList: Vec<Field> = {
         fields
     },
 };
-Parent: TypeRef = { ":" <base:Type> => base };
+Parent: TypeRef = {
+    // `:` is Nova's primary inheritance spelling. Keep `extends` as a
+    // Java-like compatibility alias for existing source packages.
+    ":" <base:Type> => base,
+    "extends" <base:Type> => base,
+};
 
 // Syntactic sugar for a method in an explicit `impl Trait for Type`.
 // The trait's #[operator(...)] metadata decides the actual method name;
@@ -568,15 +592,20 @@ Function: Function = {
 EffectRequirements: Vec<String> = {
     "requires" "(" <effects:NonEmptyComma<Path>> ")" => effects,
 };
-ThrowsClause: TypeRef = {
-    "throws" <error:Type> => error,
+// `raises` is the native exception contract. Exceptions are handled by the
+// compiler-owned frame and by the `try ... catch` construct.
+RaisesClause: TypeRef = {
+    "raises" <error:Type> => error,
 };
 FunctionBase: Function = {
-    "fn" <header:FunctionDeclName> <params:FnParamList> <throws:ThrowsClause?> "->" <declared_result:Type> <clauses:FunctionClauses?> <body:Block>
+    "fn" <header:FunctionDeclName> <params:FnParamList> <raises:RaisesClause?> "->" <declared_result:Type> <clauses:FunctionClauses?> <body:Block>
          => {
             let (effect_requirements,where_bounds)=clauses.unwrap_or((None,vec![]));
-            let result=throws.map(|error| TypeRef::Applied("std::error::result::Result".into(), vec![declared_result.clone(), error]))
-                .unwrap_or(declared_result);
+            let result=if let Some(error)=raises {
+                    TypeRef::Applied("__nova_native_raises".into(), vec![declared_result.clone(), error])
+                } else {
+                    declared_result
+                };
             let variadic=params.last().map(|(_,v)|*v).unwrap_or(false);
             let params=params.into_iter().map(|(mut p,v)| {
                 if v && !variadic {p.name=format!("__nova_invalid_pack__{}",p.name);}
@@ -659,11 +688,11 @@ ExternParamList: Vec<Option<Param>> = {
 // `out` is compiler-only sugar for an exclusive output borrow. Keep its
 // marker until call-site validation and definite-assignment checking.
 Param: Param = {
-    "out" <name:Ident> ":" <ty:Type> => Param {
+    "out" <name:ParamIdent> ":" <ty:Type> => Param {
         name, ty:TypeRef::Applied("__nova_internal_out_type".into(),vec![ty]),default:None,attributes:vec![]
     },
-    <attributes:Attribute+> <name:Ident> ":" <ty:Type> <default:("=" <Expr>)?> => Param { name, ty, default, attributes },
-    <name:Ident> ":" <ty:Type> <default:("=" <Expr>)?> => Param { name, ty, default, attributes:vec![] }
+    <attributes:Attribute+> <name:ParamIdent> ":" <ty:Type> <default:("=" <Expr>)?> => Param { name, ty, default, attributes },
+    <name:ParamIdent> ":" <ty:Type> <default:("=" <Expr>)?> => Param { name, ty, default, attributes:vec![] }
 };
 FnParam: (Param,bool) = {
     "..." <param:PlainParam> => (param,true),
@@ -693,6 +722,7 @@ ParamIdent: String = {
     Ident,
     "path" => "path".into(),
     "annotation" => "annotation".into(),
+    "scope" => "scope".into(),
 };
 PlainParamList: Vec<Param> = {
     "(" ")" => vec![],
@@ -872,9 +902,8 @@ Stmt: Stmt = {
     // are currently supported by the semantic lowering pipeline.
     <target:PostfixExpr> <op:AssignmentOp> <value:Expr> ";"
         => crate::ast::assignment_stmt(target, op, value),
-    // Typed exception spelling: `throw e` returns the error variant of the
-    // function's Result<T, E> contract. Native stack unwinding is a later ABI.
-    "throw" <value:ValueExpr> ";" => Stmt::Return(Some(Expr::Call("Err".into(), vec![value]))),
+    // `throw` is lowered to the compiler-owned native exception operation.
+    "throw" <value:ValueExpr> ";" => Stmt::Expr(Expr::Call("__nova_internal_throw".into(), vec![value])),
     "return" <value:ValueExpr> ";" => Stmt::Return(Some(value)),
     "return" ";" => Stmt::Return(None),
     // Refutable binding without boilerplate `match`. Bindings exist only in
@@ -896,7 +925,30 @@ Stmt: Stmt = {
     "while" <condition:Expr> <body:Block> => Stmt::While { condition, body },
     "loop" <body:Block> => Stmt::Loop(body),
     "for" <name:Ident> "in" <start:Expr> ".." <end:Expr> <body:Block>
-        => Stmt::For { name, start, end, body },
+        // A range is an ordinary owning Iterator. Keeping this in the
+        // grammar makes `for i in 0..N` equivalent to iterating a generated
+        // Range value, so the same lowering path handles explicit iterators
+        // and range syntax.
+        => Stmt::ForEach {
+            name,
+            iterable: Expr::Call(
+                "__nova_internal_range".into(),
+                vec![start, end],
+            ),
+            body,
+        },
+    // `Iterator::next` already takes `&mut Self`; `iteratormut` selects the
+    // borrowing form so the iterator variable remains usable after the loop.
+    // It still lowers to the same protocol, without a second iterator ABI.
+    "for" <name:Ident> "in" "iteratormut" <iterable:Expr> <body:Block>
+        => Stmt::ForEach {
+            name,
+            iterable: Expr::Call(
+                "__nova_internal_iteratormut".into(),
+                vec![iterable],
+            ),
+            body,
+        },
     "for" <name:Ident> "in" <iterable:Expr> <body:Block>
         => Stmt::ForEach { name, iterable, body },
     "break" ";" => Stmt::Break,
@@ -915,9 +967,6 @@ Stmt: Stmt = {
         condition: Expr::Bool(true), then_body: body, else_body: None
     },
     "unsafe" <body:Block> => Stmt::Unsafe(body),
-    "try" <body:Block> ";" => Stmt::Expr(Expr::Call(
-        "__nova_internal_try".into(), vec![Expr::Block(body)]
-    )),
     "match" <value:Expr> "{" <arms:MatchArms> "}"
         => Stmt::Match { value, arms },
     <expression:Expr> ";" => Stmt::Expr(expression),
@@ -1084,10 +1133,6 @@ UnaryExpr: Expr = {
     "*" <e:UnaryExpr> => Expr::Deref(Box::new(e)),
     "yield" <e:UnaryExpr> => Expr::Yield(Box::new(e)),
     "await" <e:UnaryExpr> => Expr::Await(Box::new(e)),
-    // `try expr` propagates the error channel of an Option/Result-returning
-    // expression. It is lowered through the same ownership-aware continuation
-    // machinery as postfix `?`.
-    "try" <e:UnaryExpr> => Expr::Call("__nova_internal_try".into(), vec![e]),
     // Coroutine operations are language syntax. The compiler lowers them to
     // generic, ABI-compatible STD primitives, without user-facing imports.
     "next" <handle:UnaryExpr> => Expr::MethodCall(Box::new(handle),"next".into(),vec![],vec![]),
@@ -1157,50 +1202,26 @@ IfValue: Expr = {
 // Braced lexical blocks and if/else values can appear in value positions.
 // Ordinary expressions still use the existing precedence grammar.
 ValueExpr: Expr = {
-    // Pattern-based catch handles variants of the error type independently.
-    // The Ok arm is unwrapped; only the Err payload is matched by catch arms.
-    "try" <body:Block> "catch" "{" <first:MatchArm> <rest:MatchArms> "}" => {
-        let mut handlers = vec![first];
-        handlers.extend(rest);
-        let error = "__nova_try_error".to_string();
-        let caught = Expr::Block(vec![
-            Stmt::Expr(Expr::Var("__nova_internal_match_value".into())),
-            Stmt::Match { value: Expr::Var(error.clone()), arms: handlers },
-        ]);
-        Expr::Block(vec![
-            Stmt::Expr(Expr::Var("__nova_internal_match_value".into())),
-            Stmt::Match {
-                value: Expr::Block(body),
-                arms: vec![
-                    MatchArm {
-                        pattern: Pattern::Variant { path:"Ok".into(), bindings:vec!["__nova_try_value".into()] },
-                        body:vec![Stmt::Tail(Expr::Var("__nova_try_value".into()))],
-                    },
-                    MatchArm {
-                        pattern: Pattern::Variant { path:"Err".into(), bindings:vec![error] },
-                        body:vec![Stmt::Tail(caught)],
-                    },
-                ],
-            },
-        ])
+    // Native exception handling. `try` is a language construct, not a macro
+    // and not a Result-propagation helper. Nova declarations put the name
+    // before its type, so the primary catch spelling is `catch error: Error`
+    // (with an optional pair of parentheses for Java-like source). Untyped
+    // arms remain catch-all.
+    "try" <body:Block> <catches:NativeCatchTail> => {
+        let mut args = vec![Expr::Block(body)];
+        for (ty, error, handler) in catches {
+            let binding = match ty {
+                Some(ty) => Expr::Cast(
+                    Box::new(Expr::Str(format!("\"{error}\""))),
+                    ty,
+                ),
+                None => Expr::Str(format!("\"{error}\"")),
+            };
+            args.push(binding);
+            args.push(Expr::Block(handler));
+        }
+        Expr::Call("__nova_internal_try_catch".into(), args)
     },
-    // `try { ... } catch error { ... }` handles the Err arm locally.
-    // The block itself must evaluate to Result<T, E>; the catch arm supplies T.
-    "try" <body:Block> "catch" <error:Ident> <handler:Block>
-        => Expr::Block(vec![
-            Stmt::Expr(Expr::Var("__nova_internal_match_value".into())),
-            Stmt::Match {
-            value: Expr::Block(body),
-            arms: vec![
-                MatchArm { pattern: Pattern::Variant { path:"Ok".into(), bindings:vec!["__nova_try_value".into()] },
-                    body:vec![Stmt::Tail(Expr::Var("__nova_try_value".into()))] },
-                MatchArm { pattern: Pattern::Variant { path:"Err".into(), bindings:vec![error] },
-                    body:handler },
-            ],
-        }]),
-    // A try block without catch propagates to the enclosing Result/Option function.
-    "try" <body:Block>
-        => Expr::Call("__nova_internal_try".into(), vec![Expr::Block(body)]),
     IfValue,
     // Keep unsafe expressions at the value level, like if/match expressions.
     // Putting this production in Atom conflicts with the statement form
@@ -1211,6 +1232,21 @@ ValueExpr: Expr = {
     MatchValue,
     <body:Block> => Expr::Block(body),
     Expr,
+};
+NativeCatchTail: Vec<(Option<TypeRef>, String, Vec<Stmt>)> = {
+    "catch" <first:NativeCatchArm> <rest:("catch" <NativeCatchArm>)*> => {
+        let mut arms = vec![first];
+        arms.extend(rest);
+        arms
+    },
+};
+NativeCatchArm: (Option<TypeRef>, String, Vec<Stmt>) = {
+    "(" <ty:Type> <error:Ident> ")" <handler:Block> => (Some(ty), error, handler),
+    "(" <error:Ident> ":" <ty:Type> ")" <handler:Block> => (Some(ty), error, handler),
+    "(" <error:Ident> ")" <handler:Block> => (None, error, handler),
+    <ty:Type> <error:Ident> <handler:Block> => (Some(ty), error, handler),
+    <error:Ident> ":" <ty:Type> <handler:Block> => (Some(ty), error, handler),
+    <error:Ident> <handler:Block> => (None, error, handler),
 };
 CascadeReceiver: Expr = {
     "new" "(" <args:Comma<CallArgument>> ")"
@@ -1248,9 +1284,10 @@ Atom: Expr = {
     "path" => Expr::Var("path".into()),
     // A quoted named member keeps its declaration shape. Unlike an anonymous
     // lambda, callers can add it directly to a type without mutating `name`.
-    "quote" "fn" <name:FunctionName> <params:PlainParamList> "->" <result:Type> <body:Block>
+    "quote" <static_mode:"static"?> "fn" <name:FunctionName> <params:PlainParamList> "->" <result:Type> <body:Block>
         => Expr::Call("__nova_meta_quote_function".into(), vec![
-            Expr::Str(format!("\"{name}\"")), Expr::Lambda {params,result,body}
+            Expr::Str(format!("\"{name}\"")), Expr::Bool(static_mode.is_some()),
+            Expr::Lambda {params,result,body}
         ]),
     // Typed statement quasiquote, represented internally as an AST marker
     // until procedural expansion.

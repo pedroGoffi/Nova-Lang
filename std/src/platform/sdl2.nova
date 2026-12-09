@@ -80,16 +80,29 @@ pub const TEXTUREACCESS_STATIC: i32 = 0;
 pub const TEXTUREACCESS_STREAMING: i32 = 1;
 pub const TEXTUREACCESS_TARGET: i32 = 2;
 
-pub struct Window { handle: WindowHandle }
-pub struct Renderer { handle: *mut u8 }
-pub struct Texture { handle: *mut u8 }
-pub struct Joystick { handle: *mut u8 }
-pub struct GameController { handle: *mut u8 }
-pub struct EventBuffer { data: *mut u8 }
-pub struct GLContext { handle: *mut u8 }
-pub struct Rect { x: i32, y: i32, width: i32, height: i32 }
-pub struct Color { red: u8, green: u8, blue: u8, alpha: u8 }
-pub struct Surface { handle: *mut u8 }
+pub class Window { handle: WindowHandle }
+pub class Renderer { handle: *mut u8 }
+pub class Texture { handle: *mut u8 }
+pub class Joystick { handle: *mut u8 }
+pub class GameController { handle: *mut u8 }
+pub class EventBuffer { data: *mut u8 }
+pub class GLContext { handle: *mut u8 }
+pub class Rect { x: i32, y: i32, width: i32, height: i32 }
+pub class Color { red: u8, green: u8, blue: u8, alpha: u8 }
+pub class Surface { handle: *mut u8 }
+
+impl Rect {
+    pub fn move_to(self: &mut Rect, x: i32, y: i32) -> () {
+        self.x = x;
+        self.y = y;
+        return;
+    }
+    pub fn resize(self: &mut Rect, width: i32, height: i32) -> () {
+        self.width = width;
+        self.height = height;
+        return;
+    }
+}
 
 pub class Font {
     handle: *mut u8,

@@ -5,7 +5,7 @@ use std::core::types::Size;
 use std::error::error::Error;
 use std::error::result::Result;
 
-pub struct ProcessId { value: i32 }
+pub class ProcessId { value: i32 }
 
 impl ProcessId {
     static fn new(value: i32) -> Self { return new ProcessId { value: value }; }

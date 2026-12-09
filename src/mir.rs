@@ -2,7 +2,7 @@
 use crate::{
     ast::{BinaryOp, UnaryOp},
     hir::{self, ExprKind, FunctionKind, Stmt},
-    types::{TypeId, TypeKind, Types},
+    types::{Primitive, TypeId, TypeKind, Types},
 };
 use std::collections::{HashSet, VecDeque};
 
@@ -22,6 +22,8 @@ pub struct Function {
     pub blocks: Vec<BasicBlock>,
     pub kind: FunctionKind,
     pub c_variadic: bool,
+    pub native_error: Option<TypeId>,
+    pub is_comptime: bool,
 }
 #[derive(Debug, Clone, Default)]
 pub struct BasicBlock {
@@ -74,6 +76,21 @@ pub enum Rvalue {
     Deref(Operand),
     Cast(Operand, TypeId),
     DynObjectRef(Operand, String),
+    /// Native exception ABI operations. `ExceptionEnter` performs the
+    /// setjmp and links the current frame; `ExceptionTake` reads the payload
+    /// selected by the non-zero setjmp return.
+    ExceptionEnter,
+    ExceptionLeave,
+    ExceptionTake(TypeId),
+    /// Test the concrete exception tag against a class hierarchy target.
+    ExceptionMatches(TypeId),
+    /// Snapshot the raw exception payload before the current frame is
+    /// unwound. The pointer remains owned by the eventual matching handler.
+    ExceptionCapture(TypeId),
+    ExceptionThrow(Operand),
+    /// Forward a previously captured payload after cleanup without changing
+    /// its concrete exception type or freeing it.
+    ExceptionRethrow(Operand),
 }
 #[derive(Debug, Clone)]
 pub enum Operand {
@@ -128,6 +145,8 @@ impl Builder {
                 blocks: vec![BasicBlock::default()],
                 kind: f.kind,
                 c_variadic: f.c_variadic,
+                native_error: f.native_error,
+                is_comptime: f.is_comptime,
             },
             current: 0,
             types: types.clone(),
@@ -147,6 +166,13 @@ impl Builder {
         let id = self.function.locals.len();
         self.function.locals.push(ty);
         id
+    }
+    fn exception_payload_type(&mut self) -> TypeId {
+        let byte = self.types.primitive(Primitive::Unsigned(8));
+        self.types.intern(TypeKind::Pointer {
+            element: byte,
+            mutable: true,
+        })
     }
     fn assign(&mut self, dst: LocalId, value: Rvalue) {
         self.function.blocks[self.current]
@@ -173,6 +199,24 @@ impl Builder {
                 let dst = self.temp(e.ty);
                 self.assign(dst, Rvalue::DynObjectRef(value, trait_key.clone()));
                 Operand::Local(dst)
+            }
+            ExprKind::ExceptionTake => {
+                let dst = self.temp(e.ty);
+                self.assign(dst, Rvalue::ExceptionTake(e.ty));
+                Operand::Local(dst)
+            }
+            ExprKind::ExceptionThrow(value) => {
+                let value = self.expression(value);
+                self.function.blocks[self.current]
+                    .instructions
+                    .push(Instruction::Eval(Rvalue::ExceptionThrow(value)));
+                Operand::Unit
+            }
+            ExprKind::ExceptionLeave => {
+                self.function.blocks[self.current]
+                    .instructions
+                    .push(Instruction::Eval(Rvalue::ExceptionLeave));
+                Operand::Unit
             }
             ExprKind::Int(n) => Operand::Int(*n, e.ty),
             ExprKind::Float(n) => Operand::Float(*n, e.ty),
@@ -209,6 +253,128 @@ impl Builder {
             }
             ExprKind::Block { body, result } => {
                 self.statements(body);
+                result.map_or(Operand::Unit, Operand::Local)
+            }
+            ExprKind::TryCatch {
+                body,
+                body_result,
+                handlers,
+                result,
+            } => {
+                let entered = self.temp(self.types.i32());
+                self.assign(entered, Rvalue::ExceptionEnter);
+                let condition = self.temp(self.types.boolean());
+                self.assign(
+                    condition,
+                    Rvalue::Binary(
+                        BinaryOp::Eq,
+                        Operand::Local(entered),
+                        Operand::Int(0, self.types.i32()),
+                    ),
+                );
+                let normal = self.new_block();
+                let handler_bb = self.new_block();
+                let join = self.new_block();
+                self.end(Terminator::Branch {
+                    condition: Operand::Local(condition),
+                    then_bb: normal,
+                    else_bb: handler_bb,
+                });
+
+                // The leave operation is part of the active cleanup stack.
+                // A return/break/continue from the body therefore restores
+                // the previous frame before taking the control-flow exit.
+                let exception_depth = self.cleanups.len();
+                self.cleanups.push(vec![Cleanup {
+                    expr: hir::Expr {
+                        ty: self.types.unit(),
+                        kind: ExprKind::ExceptionLeave,
+                    },
+                    owner: None,
+                }]);
+                self.current = normal;
+                // Keep the body cleanup frame alive while the handler CFG is
+                // emitted as well. A longjmp can occur before the lexical
+                // block reaches its normal end.
+                self.statements_preserve_scope(body);
+                if !self.is_terminated() {
+                    if let (Some(destination), Some(source)) = (result, body_result) {
+                        self.assign(*destination, Rvalue::Use(Operand::Local(*source)));
+                    }
+                    self.unwind(exception_depth, None);
+                    self.end(Terminator::Goto(join));
+                }
+
+                // Keep the body cleanups available for every possible handler
+                // and dispatch by the concrete exception tag before the
+                // synthetic `ExceptionTake` frees the payload.
+                let exceptional_cleanups = self.cleanups.clone();
+                let mut dispatch = handler_bb;
+                for (index, handler) in handlers.iter().enumerate() {
+                    self.current = dispatch;
+                    let handler_entry = self.new_block();
+                    let next_dispatch = if index + 1 < handlers.len() {
+                        self.new_block()
+                    } else {
+                        self.new_block()
+                    };
+                    if let Some(catch_type) = handler.catch_type {
+                        let condition = self.temp(self.types.boolean());
+                        self.assign(condition, Rvalue::ExceptionMatches(catch_type));
+                        self.end(Terminator::Branch {
+                            condition: Operand::Local(condition),
+                            then_bb: handler_entry,
+                            else_bb: next_dispatch,
+                        });
+                    } else {
+                        self.end(Terminator::Goto(handler_entry));
+                    }
+
+                    self.current = handler_entry;
+                    self.cleanups = exceptional_cleanups.clone();
+                    // The surface marker always puts `error = take()` first.
+                    // Read the payload while the frame is live, then run the
+                    // exact body cleanup stack before user handler code.
+                    if let Some((first, rest)) = handler.body.split_first() {
+                        self.statements(std::slice::from_ref(first));
+                        if !self.is_terminated() {
+                            self.unwind(exception_depth, None);
+                            self.cleanups.truncate(exception_depth);
+                            self.statements(rest);
+                        }
+                    } else {
+                        self.unwind(exception_depth, None);
+                        self.cleanups.truncate(exception_depth);
+                    }
+                    if !self.is_terminated() {
+                        if let (Some(destination), Some(source)) = (result, handler.result) {
+                            self.assign(*destination, Rvalue::Use(Operand::Local(source)));
+                        }
+                        self.end(Terminator::Goto(join));
+                    }
+                    dispatch = next_dispatch;
+                }
+
+                // No typed arm matched. Leave this frame and forward the same
+                // payload to the caller's frame; the eventual matching catch
+                // owns the allocation and performs the only free.
+                self.current = dispatch;
+                self.cleanups = exceptional_cleanups;
+                let payload_type = self.exception_payload_type();
+                let payload = self.temp(payload_type);
+                self.assign(payload, Rvalue::ExceptionCapture(payload_type));
+                self.unwind(exception_depth, None);
+                self.cleanups.truncate(exception_depth);
+                if !self.is_terminated() {
+                    self.function.blocks[self.current]
+                        .instructions
+                        .push(Instruction::Eval(Rvalue::ExceptionRethrow(
+                            Operand::Local(payload),
+                        )));
+                    self.end(Terminator::Unreachable);
+                }
+                self.cleanups.truncate(exception_depth);
+                self.current = join;
                 result.map_or(Operand::Unit, Operand::Local)
             }
 
@@ -545,6 +711,12 @@ impl Builder {
         }
     }
     fn statements(&mut self, body: &[Stmt]) {
+        self.statements_inner(body, false);
+    }
+    fn statements_preserve_scope(&mut self, body: &[Stmt]) {
+        self.statements_inner(body, true);
+    }
+    fn statements_inner(&mut self, body: &[Stmt], preserve_scope: bool) {
         self.cleanups.push(Vec::new());
         for stmt in body {
             if self.is_terminated() {
@@ -649,6 +821,9 @@ impl Builder {
                 }
                 Stmt::Expr(e) => {
                     self.expression(e);
+                    if matches!(&e.kind, ExprKind::ExceptionThrow(_)) {
+                        self.end(Terminator::Unreachable);
+                    }
                 }
                 Stmt::Unsafe(body) => {
                     self.statements(body);
@@ -773,11 +948,123 @@ impl Builder {
                 }
             }
         }
-        if !self.is_terminated() {
+        if !preserve_scope && !self.is_terminated() {
             let depth = self.cleanups.len() - 1;
             self.unwind(depth, None);
         }
-        self.cleanups.pop();
+        if !preserve_scope {
+            self.cleanups.pop();
+        }
+    }
+    /// Wrap a `raises E` function in an implicit outer exception frame.
+    ///
+    /// A `try` expression owns the frame for a local catch. The function
+    /// boundary is the complementary piece: if a nested call raises, this
+    /// frame receives the longjmp, runs every lexical RAII/defer cleanup that
+    /// HIR registered, restores the caller's frame, and rethrows the payload.
+    fn native_boundary(&mut self, body: &[Stmt]) {
+        let entered = self.temp(self.types.i32());
+        self.assign(entered, Rvalue::ExceptionEnter);
+        let condition = self.temp(self.types.boolean());
+        self.assign(
+            condition,
+            Rvalue::Binary(
+                BinaryOp::Eq,
+                Operand::Local(entered),
+                Operand::Int(0, self.types.i32()),
+            ),
+        );
+        let normal = self.new_block();
+        let handler = self.new_block();
+        self.end(Terminator::Branch {
+            condition: Operand::Local(condition),
+            then_bb: normal,
+            else_bb: handler,
+        });
+
+        // Keep the frame itself in the same cleanup stack as user defer and
+        // Drop actions. Returns, breaks and continues from the body therefore
+        // restore the caller frame before leaving this function.
+        self.cleanups.push(vec![Cleanup {
+            expr: hir::Expr {
+                ty: self.types.unit(),
+                kind: ExprKind::ExceptionLeave,
+            },
+            owner: None,
+        }]);
+        self.current = normal;
+        self.statements_preserve_scope(body);
+        if !self.is_terminated() {
+            self.unwind(0, None);
+            self.end(if self.function.result == self.types.unit() {
+                Terminator::Return(None)
+            } else {
+                Terminator::Unreachable
+            });
+        }
+
+        self.current = handler;
+        // Read the payload while this frame is still linked. The cleanup
+        // sequence below removes this frame before the rethrow reaches the
+        // caller's frame.
+        let payload_type = self.exception_payload_type();
+        let payload = self.temp(payload_type);
+        self.assign(payload, Rvalue::ExceptionCapture(payload_type));
+        self.unwind(0, None);
+        if !self.is_terminated() {
+            self.function.blocks[self.current]
+                .instructions
+                .push(Instruction::Eval(Rvalue::ExceptionRethrow(
+                    Operand::Local(payload),
+                )));
+            self.end(Terminator::Unreachable);
+        }
+    }
+    /// Drop flags are discovered while walking the body, but an exception can
+    /// jump out before the statement that registers a later cleanup executes.
+    /// Initialize every flag at the entry block so exceptional cleanup can
+    /// safely treat not-yet-constructed owners and fields as dead.
+    fn initialize_drop_flags(&mut self) {
+        // Native exception handlers are reachable before an arbitrary local
+        // declaration in the protected body has executed. Give every
+        // non-parameter local a zero placeholder at the entry block so a
+        // conditional RAII cleanup can safely inspect its drop flag without
+        // turning the exceptional CFG edge into an uninitialized read. The
+        // corresponding flag is still false until the real declaration runs,
+        // so this never observes or drops the placeholder as user data.
+        let mut initializers = self
+            .function
+            .locals
+            .iter()
+            .enumerate()
+            .filter(|(local, ty)| {
+                !self.function.params.contains(local) && **ty != self.types.unit()
+            })
+            .map(|(local, ty)| Instruction::Assign {
+                dst: local,
+                value: Rvalue::Use(Operand::Zero(*ty)),
+            })
+            .collect::<Vec<_>>();
+        let mut flags = self
+            .drop_flags
+            .values()
+            .chain(self.slot_drop_flags.values())
+            .chain(self.field_drop_flags.values())
+            .copied()
+            .collect::<Vec<_>>();
+        flags.sort_unstable();
+        flags.dedup();
+        let flags = flags
+            .into_iter()
+            .map(|flag| Instruction::Assign {
+                dst: flag,
+                value: Rvalue::Use(Operand::Bool(false)),
+            })
+            .collect::<Vec<_>>();
+        initializers.extend(flags);
+        self.function.blocks[0]
+            .instructions
+            .splice(0..0, initializers);
     }
 }
 pub fn operand_ty(op: &Operand, f: &Function, types: &Types) -> Result<TypeId, String> {
@@ -876,6 +1163,13 @@ pub fn rvalue_ty(rv: &Rvalue, f: &Function, p: &Program) -> Result<TypeId, Strin
             TypeKind::Pointer { element, .. } | TypeKind::Reference { element, .. } => Ok(element),
             _ => Err("dereferencing non-pointer".into()),
         },
+        Rvalue::ExceptionEnter => Ok(types.i32()),
+        Rvalue::ExceptionLeave | Rvalue::ExceptionThrow(_) | Rvalue::ExceptionRethrow(_) => {
+            Ok(types.unit())
+        }
+        Rvalue::ExceptionTake(ty) => Ok(*ty),
+        Rvalue::ExceptionMatches(_) => Ok(types.boolean()),
+        Rvalue::ExceptionCapture(ty) => Ok(*ty),
     }
 }
 fn check_operand(
@@ -961,6 +1255,13 @@ fn read_operands(rv: &Rvalue) -> Vec<&Operand> {
             })
             .collect(),
         Rvalue::DynObjectRef(value, _) => vec![value],
+        Rvalue::ExceptionThrow(value) => vec![value],
+        Rvalue::ExceptionEnter
+        | Rvalue::ExceptionLeave
+        | Rvalue::ExceptionTake(_)
+        | Rvalue::ExceptionMatches(_)
+        | Rvalue::ExceptionCapture(_) => vec![],
+        Rvalue::ExceptionRethrow(value) => vec![value],
         Rvalue::FnRef(..) => vec![],
     }
 }
@@ -1385,7 +1686,12 @@ pub fn lower(hir: &hir::Program) -> Result<Program, String> {
             f.kind,
             FunctionKind::Defined | FunctionKind::GlobalGet { .. }
         ) {
-            b.statements(&f.body);
+            if f.native_error.is_some() {
+                b.native_boundary(&f.body);
+            } else {
+                b.statements(&f.body);
+            }
+            b.initialize_drop_flags();
             for block in &mut b.function.blocks {
                 if block.terminator.is_none() {
                     // A unit function may omit the final `return;`. Treat the

@@ -242,6 +242,10 @@ pub struct Struct {
     pub generics: Vec<String>,
     pub concept_bounds: Vec<ConceptBound>,
     pub fields: Vec<Field>,
+    /// Methods declared directly in a class body. Structs keep this empty;
+    /// class methods are normalized into the same function table as `impl`
+    /// methods during surface lowering.
+    pub methods: Vec<Function>,
     pub attributes: Vec<Attribute>,
     pub is_class: bool,
     pub parent: Option<TypeRef>,
@@ -339,6 +343,11 @@ pub enum Stmt {
     FieldSet {
         root: String,
         field: String,
+        /// Optional metadata index used while executing Nova-authored AST
+        /// processors, for example `member.parameters[field.name] = ...`.
+        /// Surface lowering rejects indexed runtime assignments until the
+        /// runtime lvalue model supports them.
+        index: Option<Expr>,
         op: Option<BinaryOp>,
         value: Expr,
     },
@@ -741,12 +750,39 @@ pub fn assignment_stmt(target: Expr, op: Option<BinaryOp>, value: Expr) -> Stmt 
             Expr::Var(root) => Stmt::FieldSet {
                 root,
                 field,
+                index: None,
                 op,
                 value,
             },
             _ => Stmt::FieldSet {
                 root: "__nova_invalid_assignment_target__".into(),
                 field: "nested field access is not yet supported".into(),
+                index: None,
+                op,
+                value,
+            },
+        },
+        Expr::Index(parent, index) => match *parent {
+            Expr::Field(owner, field) => match *owner {
+                Expr::Var(root) => Stmt::FieldSet {
+                    root,
+                    field,
+                    index: Some(*index),
+                    op,
+                    value,
+                },
+                _ => Stmt::FieldSet {
+                    root: "__nova_invalid_assignment_target__".into(),
+                    field: "nested indexed assignment is not yet supported".into(),
+                    index: None,
+                    op,
+                    value,
+                },
+            },
+            _ => Stmt::FieldSet {
+                root: "__nova_invalid_assignment_target__".into(),
+                field: "indexed assignment must target a local member".into(),
+                index: None,
                 op,
                 value,
             },
@@ -754,6 +790,7 @@ pub fn assignment_stmt(target: Expr, op: Option<BinaryOp>, value: Expr) -> Stmt 
         _ => Stmt::FieldSet {
             root: "__nova_invalid_assignment_target__".into(),
             field: "assignment target must be a local or local.field".into(),
+            index: None,
             op,
             value,
         },
@@ -1027,4 +1064,423 @@ pub fn decode_char_literal(raw: &str) -> Result<char, String> {
         c
     };
     Ok(result)
+}
+
+/// A complete, compiler-owned mutable AST traversal.
+///
+/// Compile-time code must be able to inspect and rewrite the same tree that
+/// the parser produced.  Keeping this traversal beside the AST makes that
+/// contract explicit: adding a new AST branch requires updating one walker,
+/// instead of silently leaving a branch invisible to a processor.  The
+/// default methods are intentionally recursive and can be overridden by a
+/// comptime pass whenever it wants to transform an item, type, statement or
+/// expression in place.
+pub trait AstMutator {
+    fn visit_program(&mut self, program: &mut Program) {
+        walk_program(self, program);
+    }
+    fn visit_item(&mut self, item: &mut Item) {
+        walk_item(self, item);
+    }
+    fn visit_type(&mut self, ty: &mut TypeRef) {
+        walk_type(self, ty);
+    }
+    fn visit_stmt(&mut self, stmt: &mut Stmt) {
+        walk_stmt(self, stmt);
+    }
+    fn visit_expr(&mut self, expr: &mut Expr) {
+        walk_expr(self, expr);
+    }
+}
+
+pub fn walk_program<M: AstMutator + ?Sized>(mutator: &mut M, program: &mut Program) {
+    for item in &mut program.items {
+        mutator.visit_item(item);
+    }
+}
+
+pub fn walk_type<M: AstMutator + ?Sized>(mutator: &mut M, ty: &mut TypeRef) {
+    match ty {
+        TypeRef::Named(_) => {}
+        TypeRef::Applied(_, args) => {
+            for arg in args {
+                mutator.visit_type(arg);
+            }
+        }
+        TypeRef::Array(inner, _) | TypeRef::Slice(inner) => mutator.visit_type(inner),
+        TypeRef::Pointer { inner, .. } | TypeRef::Reference { inner, .. } => {
+            mutator.visit_type(inner)
+        }
+        TypeRef::Function { params, result } => {
+            for param in params {
+                mutator.visit_type(param);
+            }
+            mutator.visit_type(result);
+        }
+    }
+}
+
+fn walk_param<M: AstMutator + ?Sized>(mutator: &mut M, param: &mut Param) {
+    mutator.visit_type(&mut param.ty);
+    if let Some(default) = &mut param.default {
+        mutator.visit_expr(default);
+    }
+}
+
+fn walk_function<M: AstMutator + ?Sized>(mutator: &mut M, function: &mut Function) {
+    for bound in &mut function.concept_bounds {
+        for arg in &mut bound.args {
+            mutator.visit_type(arg);
+        }
+    }
+    for param in &mut function.params {
+        walk_param(mutator, param);
+    }
+    mutator.visit_type(&mut function.result);
+    for stmt in &mut function.body {
+        mutator.visit_stmt(stmt);
+    }
+}
+
+fn walk_field<M: AstMutator + ?Sized>(mutator: &mut M, field: &mut Field) {
+    mutator.visit_type(&mut field.ty);
+    if let Some(default) = &mut field.default {
+        mutator.visit_expr(default);
+    }
+}
+
+fn walk_trait_method<M: AstMutator + ?Sized>(mutator: &mut M, method: &mut TraitMethod) {
+    for param in &mut method.params {
+        walk_param(mutator, param);
+    }
+    mutator.visit_type(&mut method.result);
+    if let Some(body) = &mut method.default_body {
+        for stmt in body {
+            mutator.visit_stmt(stmt);
+        }
+    }
+}
+
+fn walk_macro_body<M: AstMutator + ?Sized>(mutator: &mut M, body: &mut MacroBody) {
+    match body {
+        MacroBody::Expression(expr) => mutator.visit_expr(expr),
+        MacroBody::Statements(stmts) => {
+            for stmt in stmts {
+                mutator.visit_stmt(stmt);
+            }
+        }
+    }
+}
+
+pub fn walk_item<M: AstMutator + ?Sized>(mutator: &mut M, item: &mut Item) {
+    match item {
+        Item::Function(function) => walk_function(mutator, function),
+        Item::Extern(function) => {
+            for param in &mut function.params {
+                walk_param(mutator, param);
+            }
+            mutator.visit_type(&mut function.result);
+        }
+        Item::Struct(structure) => {
+            for bound in &mut structure.concept_bounds {
+                for arg in &mut bound.args {
+                    mutator.visit_type(arg);
+                }
+            }
+            for field in &mut structure.fields {
+                walk_field(mutator, field);
+            }
+            for method in &mut structure.methods {
+                walk_function(mutator, method);
+            }
+            if let Some(parent) = &mut structure.parent {
+                mutator.visit_type(parent);
+            }
+        }
+        Item::Enum(enumeration) => {
+            for bound in &mut enumeration.concept_bounds {
+                for arg in &mut bound.args {
+                    mutator.visit_type(arg);
+                }
+            }
+            for variant in &mut enumeration.variants {
+                for payload in &mut variant.payload {
+                    mutator.visit_type(payload);
+                }
+            }
+        }
+        Item::TypeAlias(alias) => mutator.visit_type(&mut alias.target),
+        Item::CompileTimeConst(constant) => {
+            mutator.visit_type(&mut constant.ty);
+            mutator.visit_expr(&mut constant.value);
+        }
+        Item::Trait(trait_def) => {
+            if let Some(restriction) = &mut trait_def.restriction {
+                for ty in &mut restriction.permitted_types {
+                    mutator.visit_type(ty);
+                }
+            }
+            for method in &mut trait_def.methods {
+                walk_trait_method(mutator, method);
+            }
+        }
+        Item::Concept(concept) => walk_concept_expr(mutator, &mut concept.predicate),
+        Item::ConceptAssert(assertion) => walk_concept_expr(mutator, assertion),
+        Item::Namespace { items, .. } => {
+            for item in items {
+                mutator.visit_item(item);
+            }
+        }
+        Item::Impl(implementation) => {
+            mutator.visit_type(&mut implementation.target);
+            for (_, ty) in &mut implementation.associated_types {
+                mutator.visit_type(ty);
+            }
+            for method in &mut implementation.methods {
+                walk_function(mutator, method);
+            }
+        }
+        Item::Macro(definition) => {
+            for arm in &mut definition.arms {
+                for parameter in &mut arm.params {
+                    if let Some(concept) = &mut parameter.concept {
+                        for argument in &mut concept.additional_args {
+                            mutator.visit_type(argument);
+                        }
+                    }
+                }
+                walk_macro_body(mutator, &mut arm.body);
+            }
+        }
+        Item::Import(_) | Item::Mod { .. } | Item::Use { .. } => {}
+        Item::Public(inner) => mutator.visit_item(inner),
+    }
+}
+
+fn walk_concept_expr<M: AstMutator + ?Sized>(mutator: &mut M, expr: &mut ConceptExpr) {
+    match expr {
+        ConceptExpr::Apply { args, .. } => {
+            for arg in args {
+                mutator.visit_type(arg);
+            }
+        }
+        ConceptExpr::And(left, right) | ConceptExpr::Or(left, right) => {
+            walk_concept_expr(mutator, left);
+            walk_concept_expr(mutator, right);
+        }
+        ConceptExpr::Not(inner) => walk_concept_expr(mutator, inner),
+        ConceptExpr::Literal(_) => {}
+        ConceptExpr::Requires { variables, rules } => {
+            for (_, ty) in variables {
+                mutator.visit_type(ty);
+            }
+            for rule in rules {
+                match rule {
+                    Requirement::AssociatedType { .. } => {}
+                    Requirement::Field { result, .. } => mutator.visit_type(result),
+                    Requirement::Method {
+                        arguments, result, ..
+                    }
+                    | Requirement::StaticMethod {
+                        arguments, result, ..
+                    } => {
+                        for argument in arguments {
+                            mutator.visit_type(argument);
+                        }
+                        mutator.visit_type(result);
+                    }
+                    Requirement::Binary { result, .. } => mutator.visit_type(result),
+                }
+            }
+        }
+    }
+}
+
+fn walk_match_arm<M: AstMutator + ?Sized>(mutator: &mut M, arm: &mut MatchArm) {
+    for stmt in &mut arm.body {
+        mutator.visit_stmt(stmt);
+    }
+}
+
+pub fn walk_stmt<M: AstMutator + ?Sized>(mutator: &mut M, stmt: &mut Stmt) {
+    match stmt {
+        Stmt::Let { ty, init, defer, .. } => {
+            if let Some(ty) = ty {
+                mutator.visit_type(ty);
+            }
+            mutator.visit_expr(init);
+            if let Some(defer) = defer {
+                mutator.visit_expr(defer);
+            }
+        }
+        Stmt::Defer(expr) => mutator.visit_expr(expr),
+        Stmt::Set { value, .. } | Stmt::DerefSet { value, .. } => mutator.visit_expr(value),
+        Stmt::FieldSet { index, value, .. } => {
+            if let Some(index) = index {
+                mutator.visit_expr(index);
+            }
+            mutator.visit_expr(value);
+        }
+        Stmt::Return(value) => {
+            if let Some(value) = value {
+                mutator.visit_expr(value);
+            }
+        }
+        Stmt::If {
+            condition,
+            then_body,
+            else_body,
+        } => {
+            mutator.visit_expr(condition);
+            for stmt in then_body {
+                mutator.visit_stmt(stmt);
+            }
+            if let Some(body) = else_body {
+                for stmt in body {
+                    mutator.visit_stmt(stmt);
+                }
+            }
+        }
+        Stmt::While { condition, body } => {
+            mutator.visit_expr(condition);
+            for stmt in body {
+                mutator.visit_stmt(stmt);
+            }
+        }
+        Stmt::Loop(body) | Stmt::Unsafe(body) => {
+            for stmt in body {
+                mutator.visit_stmt(stmt);
+            }
+        }
+        Stmt::For { start, end, body, .. } => {
+            mutator.visit_expr(start);
+            mutator.visit_expr(end);
+            for stmt in body {
+                mutator.visit_stmt(stmt);
+            }
+        }
+        Stmt::ForEach { iterable, body, .. } => {
+            mutator.visit_expr(iterable);
+            for stmt in body {
+                mutator.visit_stmt(stmt);
+            }
+        }
+        Stmt::CompoundSet { value, .. } | Stmt::Expr(value) | Stmt::Tail(value) => {
+            mutator.visit_expr(value)
+        }
+        Stmt::Break | Stmt::Continue => {}
+        Stmt::Match { value, arms } => {
+            mutator.visit_expr(value);
+            for arm in arms {
+                walk_match_arm(mutator, arm);
+            }
+        }
+    }
+}
+
+pub fn walk_expr<M: AstMutator + ?Sized>(mutator: &mut M, expr: &mut Expr) {
+    match expr {
+        Expr::Int(_) | Expr::Float(_) | Expr::Bool(_) | Expr::Str(_) | Expr::Unit | Expr::Var(_) => {}
+        Expr::If {
+            condition,
+            then_body,
+            else_body,
+        } => {
+            mutator.visit_expr(condition);
+            for stmt in then_body {
+                mutator.visit_stmt(stmt);
+            }
+            for stmt in else_body {
+                mutator.visit_stmt(stmt);
+            }
+        }
+        Expr::Block(body) => {
+            for stmt in body {
+                mutator.visit_stmt(stmt);
+            }
+        }
+        Expr::Unary(_, inner) | Expr::Deref(inner) | Expr::Yield(inner) | Expr::Await(inner) | Expr::Spread(inner) => {
+            mutator.visit_expr(inner)
+        }
+        Expr::Binary(left, _, right) => {
+            mutator.visit_expr(left);
+            mutator.visit_expr(right);
+        }
+        Expr::Call(_, args) | Expr::MacroCall(_, args) => {
+            for arg in args {
+                mutator.visit_expr(arg);
+            }
+        }
+        Expr::GenericCall(_, types, args) => {
+            for ty in types {
+                mutator.visit_type(ty);
+            }
+            for arg in args {
+                mutator.visit_expr(arg);
+            }
+        }
+        Expr::FunctionRef(_) => {}
+        Expr::CallIndirect(callee, args) => {
+            mutator.visit_expr(callee);
+            for arg in args {
+                mutator.visit_expr(arg);
+            }
+        }
+        Expr::Lambda {
+            params,
+            result,
+            body,
+        } => {
+            for param in params {
+                walk_param(mutator, param);
+            }
+            mutator.visit_type(result);
+            for stmt in body {
+                mutator.visit_stmt(stmt);
+            }
+        }
+        Expr::StructInit(_, fields) => {
+            for (_, value) in fields {
+                mutator.visit_expr(value);
+            }
+        }
+        Expr::GenericStructInit(_, types, fields) => {
+            for ty in types {
+                mutator.visit_type(ty);
+            }
+            for (_, value) in fields {
+                mutator.visit_expr(value);
+            }
+        }
+        Expr::Field(value, _) => mutator.visit_expr(value),
+        Expr::Array(values) => {
+            for value in values {
+                mutator.visit_expr(value);
+            }
+        }
+        Expr::Index(value, index) => {
+            mutator.visit_expr(value);
+            mutator.visit_expr(index);
+        }
+        Expr::Slice { value, start, end } => {
+            mutator.visit_expr(value);
+            mutator.visit_expr(start);
+            mutator.visit_expr(end);
+        }
+        Expr::AddressOf { value, .. } => mutator.visit_expr(value),
+        Expr::MethodCall(receiver, _, args, types) => {
+            mutator.visit_expr(receiver);
+            for arg in args {
+                mutator.visit_expr(arg);
+            }
+            for ty in types {
+                mutator.visit_type(ty);
+            }
+        }
+        Expr::Zero(ty) => mutator.visit_type(ty),
+        Expr::Cast(value, ty) => {
+            mutator.visit_expr(value);
+            mutator.visit_type(ty);
+        }
+    }
 }

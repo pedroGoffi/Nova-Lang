@@ -29,7 +29,8 @@ fn announce_complete() -> () {
     return;
 }
 
-fn main() -> i32 {
+class Application {
+    static fn main() -> i32 {
     // spawn schedules independent tasks; wait joins each task's result.
     announce_start();
 
@@ -48,4 +49,5 @@ fn main() -> i32 {
     announce_complete();
 
     return result as i32 - 42;
+}
 }

@@ -20,8 +20,8 @@ use std::core::value::{
 };
 use std::collections::traits::{Collection};
 use std::iter::traits::{Iterator};
-use std::io::reader::{Read};
-use std::io::writer::{Write};
+use std::io::reader::{Read, Reader};
+use std::io::writer::{Write, Writer};
 use std::serialization::traits::{Serialize, Deserialize};
 use std::core::control::{Optional, Fallible};
 use std::core::args::{Args, ArgsIter};

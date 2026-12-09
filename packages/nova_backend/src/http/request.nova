@@ -1,0 +1,92 @@
+use std::core;
+use std::core::types::Size;
+use std::text::string::String;
+use std::text::string::equals_text;
+
+fn find_byte(value: str, start: Size, expected: u8) -> Size {
+    let length = core::text_size(value);
+    let mut index = start;
+    while index < length {
+        if core::text::byte_at(value, index) == expected { return index; }
+        index += 1;
+    }
+    return length;
+}
+
+fn find_header_end(value: str) -> Size {
+    let length = core::text_size(value);
+    if length < 4 { return length; }
+    let mut index: Size = 0;
+    while index + 3 < length {
+        if core::text::byte_at(value, index) == 13
+            && core::text::byte_at(value, index + 1) == 10
+            && core::text::byte_at(value, index + 2) == 13
+            && core::text::byte_at(value, index + 3) == 10 {
+            return index;
+        }
+        index += 1;
+    }
+    return length;
+}
+
+// A compact HTTP/1.1 request model. The parser intentionally focuses on the
+// request line and body, leaving policy such as authentication to controllers.
+pub class HttpRequest {
+    method_value: String,
+    target_value: String,
+    path_value: String,
+    query_value: String,
+    body_value: String
+}
+
+// Laravel-friendly public spelling; HttpRequest remains a compatibility name.
+pub typedef Request = HttpRequest;
+
+impl HttpRequest {
+    pub static fn parse(raw: str) -> Self {
+        let source = String::from(raw);
+        let source_text = source.as_str();
+        let line_end = find_byte(source_text, 0, 10);
+        let line = source.substring(0, line_end);
+        let line_text = line.as_str();
+        let method_end = find_byte(line_text, 0, 32);
+        let target_start = if method_end < line_end { method_end + 1 } else { method_end };
+        let target_end = find_byte(line_text, target_start, 32);
+        let target_length = if target_end < line_end { target_end - target_start } else { line_end - target_start };
+        let method = if method_end == 0 { String::from("GET") } else { line.substring(0, method_end) };
+        let target = if target_length == 0 { String::from("/") } else { line.substring(target_start, target_length) };
+        let query_mark = find_byte(target.as_str(), 0, 63);
+        let request_path = if query_mark < target.len() {
+            target.substring(0, query_mark)
+        } else {
+            target.substring(0, target.len())
+        };
+        let request_query = if query_mark < target.len() {
+            target.substring(query_mark + 1, target.len() - query_mark - 1)
+        } else {
+            String::new()
+        };
+
+        let header_end = find_header_end(source_text);
+        let body = if header_end + 4 < source.len() {
+            source.substring(header_end + 4, source.len() - header_end - 4)
+        } else {
+            String::new()
+        };
+        return new HttpRequest {
+            method_value: method,
+            target_value: target,
+            path_value: request_path,
+            query_value: request_query,
+            body_value: body
+        };
+    }
+
+    pub fn method(self: &HttpRequest) -> str { return self.method_value.as_str(); }
+    pub fn target(self: &HttpRequest) -> str { return self.target_value.as_str(); }
+    pub fn path(self: &HttpRequest) -> str { return self.path_value.as_str(); }
+    pub fn query(self: &HttpRequest) -> str { return self.query_value.as_str(); }
+    pub fn body(self: &HttpRequest) -> str { return self.body_value.as_str(); }
+    pub fn is_get(self: &HttpRequest) -> bool { return equals_text(self.method(), "GET"); }
+    pub fn is_post(self: &HttpRequest) -> bool { return equals_text(self.method(), "POST"); }
+}

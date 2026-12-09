@@ -1,0 +1,9 @@
+#[comptime]
+fn square(value: i64) -> i64 {
+    return value * value;
+}
+
+fn main() -> i32 {
+    let local: i64 = 3;
+    return square(local) as i32 - 9;
+}

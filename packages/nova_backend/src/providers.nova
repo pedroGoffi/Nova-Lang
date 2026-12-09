@@ -1,0 +1,11 @@
+use super::container::Container;
+
+// Applications can keep provider classes in their own module and pass the
+// static register method to Application::provider(...), just like Laravel's
+// AppServiceProvider registration phase.
+pub class ServiceProvider {
+    pub static fn register(container: &mut Container, name: str) -> () {
+        container.singleton(name);
+        return;
+    }
+}

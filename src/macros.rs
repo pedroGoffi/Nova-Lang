@@ -1020,11 +1020,16 @@ impl Expander {
             Stmt::FieldSet {
                 root,
                 field,
+                index,
                 op,
                 value,
             } => Stmt::FieldSet {
                 root: self.identifier(root, bindings)?,
                 field: self.identifier(field, bindings)?,
+                index: index
+                    .as_ref()
+                    .map(|value| expand(value, stack))
+                    .transpose()?,
                 op: *op,
                 value: expand(value, stack)?,
             },
@@ -1124,6 +1129,14 @@ impl Expander {
                                 &mut Vec::new(),
                             )?);
                         }
+                    }
+                    for method in &mut decl.methods {
+                        method.body = self.statements(
+                            &method.body,
+                            namespace,
+                            &Bindings::new(),
+                            &mut Vec::new(),
+                        )?;
                     }
                     Item::Struct(decl)
                 }

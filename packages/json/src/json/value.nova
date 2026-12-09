@@ -14,30 +14,30 @@ pub enum JsonValue {
 // Default builders for json value
 impl JsonValue
 {
-    static fn Object() -> JsonValue
+    pub static fn Object() -> JsonValue
     {
-        auto map = Map::new::<String, JsonValue>();
+        let map = Map::new::<String, JsonValue>();
         JsonValue::object(map)
     }
-    static fn Null() -> JsonValue
+    pub static fn Null() -> JsonValue
     {
         JsonValue::null
     }
-    static fn Integer(i: i64) -> JsonValue
+    pub static fn Integer(i: i64) -> JsonValue
     {
         JsonValue::Integer(i)
     }
-    static fn String(s: String) -> JsonValue
+    pub static fn String(s: String) -> JsonValue
     {
         JsonValue::string(s)
     }
-    static fn Boolean(b: bool) -> JsonValue
+    pub static fn Boolean(b: bool) -> JsonValue
     {
         JsonValue::boolean(b)
     }
-    static fn Array() -> JsonValue
+    pub static fn Array() -> JsonValue
     {
-        auto vec = Vec::new::<JsonValue>();
+        let vec = Vec::new::<JsonValue>();
         JsonValue::array(vec)
     }
 }

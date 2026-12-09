@@ -14,7 +14,7 @@ use std::core::option::Option;
 use std::error::error::Error;
 use std::error::result::Result;
 
-pub struct ByteBuffer { handle: u64 }
+pub class ByteBuffer { handle: u64 }
 
 pub fn new_buffer(byte_count: u64) -> Result<ByteBuffer,Error> {
     let handle: u64 = native_buffer_new(byte_count);

@@ -1,0 +1,9 @@
+# Nova.lock v2 - path dependencies and source snapshots (non-cryptographic)
+json 0.1.0 path=/home/pedro/Desenvolvimento/nova-core-0.7-foundations/packages/json hash=96236d50e6c8f483
+std 0.20.0 builtin hash=f72ff42888ad2e2d
+source /home/pedro/Desenvolvimento/nova-core-0.7-foundations/packages/json/src/lib.nova hash=96236d50e6c8f483
+source /home/pedro/Desenvolvimento/nova-core-0.7-foundations/packages/json/src/json/mod.nova hash=13df632e86cb80f6
+source /home/pedro/Desenvolvimento/nova-core-0.7-foundations/packages/json/src/json/parser.nova hash=cc9e6396ce1ea04b
+source /home/pedro/Desenvolvimento/nova-core-0.7-foundations/packages/json/src/json/value.nova hash=0bcf32f553dd6227
+source /home/pedro/Desenvolvimento/nova-core-0.7-foundations/packages/json/src/json/printer.nova hash=b5b75d5c71841f18
+source /home/pedro/Desenvolvimento/nova-core-0.7-foundations/packages/json/src/json/builder.nova hash=91c12054a83ef931

@@ -1,0 +1,100 @@
+use super::config::ServerConfig;
+use super::container::Container;
+use std::collections::vec::Vec;
+use super::http::request::HttpRequest;
+use super::http::response::ResponseWriter;
+use super::router::{RegisteredRoute, Router};
+use super::server::HttpServer;
+
+// Laravel-inspired application kernel. It owns configuration, the service
+// container and routes, then hands them to HttpServer at the boundary.
+pub class Application {
+    config: ServerConfig,
+    router: Router,
+    container: Container
+}
+
+impl Application {
+    pub static fn configure(name: str) -> Self {
+        return new Application {
+            config: ServerConfig::new(name),
+            router: Router::new(),
+            container: Container::new()
+        };
+    }
+
+    pub static fn new(name: str) -> Self { return Application::configure(name); }
+
+    pub fn port(self: &mut Application, port: i32) -> () {
+        self.config.set_port(port);
+        return;
+    }
+
+    pub fn host(self: &mut Application, host: str) -> () {
+        self.config.set_host(host);
+        return;
+    }
+
+    pub fn request_capacity(self: &mut Application, capacity: u64) -> () {
+        self.config.set_request_capacity(capacity);
+        return;
+    }
+
+    pub fn banner(self: &mut Application, enabled: bool) -> () {
+        self.config.set_banner(enabled);
+        return;
+    }
+
+    pub fn logs(self: &mut Application, enabled: bool) -> () {
+        self.config.set_request_logs(enabled);
+        return;
+    }
+
+    pub fn get(self: &mut Application, path: str, handler: fn(&HttpRequest, &mut ResponseWriter) -> ()) -> () {
+        self.router.get(path, handler);
+        return;
+    }
+
+    pub fn post(self: &mut Application, path: str, handler: fn(&HttpRequest, &mut ResponseWriter) -> ()) -> () {
+        self.router.post(path, handler);
+        return;
+    }
+
+    pub fn put(self: &mut Application, path: str, handler: fn(&HttpRequest, &mut ResponseWriter) -> ()) -> () {
+        self.router.put(path, handler);
+        return;
+    }
+
+    pub fn provider(self: &mut Application, register: fn(&mut Container) -> ()) -> () {
+        let callback = register;
+        callback(&mut self.container);
+        return;
+    }
+
+    pub fn with_routes(self: &mut Application, register: fn(&mut Application) -> ()) -> () {
+        let callback = register;
+        callback(self);
+        return;
+    }
+
+    pub fn get_with(self: &mut Application, path: str, middleware: fn(&HttpRequest) -> bool, handler: fn(&HttpRequest, &mut ResponseWriter) -> ()) -> () {
+        self.router.get_with(path, middleware, handler);
+        return;
+    }
+
+    pub fn post_with(self: &mut Application, path: str, middleware: fn(&HttpRequest) -> bool, handler: fn(&HttpRequest, &mut ResponseWriter) -> ()) -> () {
+        self.router.post_with(path, middleware, handler);
+        return;
+    }
+
+    pub fn mount_routes(self: &mut Application, routes: Vec<RegisteredRoute>) -> () {
+        self.router.mount(routes);
+        return;
+    }
+
+    pub fn start(self: Self) -> i32 {
+        let server = HttpServer::new(self.config, self.router);
+        return server.start();
+    }
+}
+

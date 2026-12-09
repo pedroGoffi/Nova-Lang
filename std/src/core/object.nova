@@ -1,0 +1,7 @@
+// Root of Nova's class hierarchy. The package loader promotes builtin class
+// declarations to the implicit root namespace, so every class can extend it
+// without importing a compiler-private Rust declaration.
+#[builtin(Object)]
+pub class Object {
+    fn to_string(self: &Object) -> str { return "Object"; }
+}

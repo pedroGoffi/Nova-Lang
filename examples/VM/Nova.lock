@@ -1,15 +1,15 @@
 # Nova.lock v2 - path dependencies and source snapshots (non-cryptographic)
-VM 0.1.0 path=/home/pedro/Desenvolvimento/nova-core-0.7-foundations/examples/VM hash=0532c450976c215a
+VM 0.1.0 path=/home/pedro/Desenvolvimento/nova-core-0.7-foundations/examples/VM hash=1739c691d328901c
 parsing 0.1.0 path=/home/pedro/Desenvolvimento/nova-core-0.7-foundations/packages/parsing hash=c0b38ff79c6b1047
-std 0.20.0 builtin hash=c0fa95efa33cf0f5
-source /home/pedro/Desenvolvimento/nova-core-0.7-foundations/examples/VM/src/main.nova hash=0532c450976c215a
+std 0.20.0 builtin hash=a4b83f86ac27d673
+source /home/pedro/Desenvolvimento/nova-core-0.7-foundations/examples/VM/src/main.nova hash=1739c691d328901c
 source /home/pedro/Desenvolvimento/nova-core-0.7-foundations/examples/VM/src/inst/mod.nova hash=4107181b9e9332e8
 source /home/pedro/Desenvolvimento/nova-core-0.7-foundations/examples/VM/src/inst/inst.nova hash=f41dfa7170df00cf
 source /home/pedro/Desenvolvimento/nova-core-0.7-foundations/examples/VM/src/inst/engine.nova hash=da65b8de045c89df
 source /home/pedro/Desenvolvimento/nova-core-0.7-foundations/examples/VM/src/inst/bytecode.nova hash=cbc5c8ab69a40431
 source /home/pedro/Desenvolvimento/nova-core-0.7-foundations/packages/parsing/src/lib.nova hash=c0b38ff79c6b1047
-source /home/pedro/Desenvolvimento/nova-core-0.7-foundations/packages/parsing/src/source.nova hash=c0d581ca9b1f6b54
+source /home/pedro/Desenvolvimento/nova-core-0.7-foundations/packages/parsing/src/source.nova hash=d0597b64e53fb218
 source /home/pedro/Desenvolvimento/nova-core-0.7-foundations/packages/parsing/src/chars.nova hash=fb4955f65d4025e3
 source /home/pedro/Desenvolvimento/nova-core-0.7-foundations/packages/parsing/src/cursor.nova hash=867d802556316008
-source /home/pedro/Desenvolvimento/nova-core-0.7-foundations/packages/parsing/src/token.nova hash=b213831b11212bae
-source /home/pedro/Desenvolvimento/nova-core-0.7-foundations/packages/parsing/src/diagnostic.nova hash=574bda6209ceec6a
+source /home/pedro/Desenvolvimento/nova-core-0.7-foundations/packages/parsing/src/token.nova hash=d406527cd9b6874b
+source /home/pedro/Desenvolvimento/nova-core-0.7-foundations/packages/parsing/src/diagnostic.nova hash=4c79b73989c2e2fb

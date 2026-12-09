@@ -9,42 +9,42 @@ pub class JsonBuilder
 
 impl JsonBuilder
 {
-    static fn object() -> JsonBuilder
+    pub static fn object() -> JsonBuilder
     {
         new JsonBuilder {
             value: JsonValue::Object()
         }
     }
 
-    static fn array() -> JsonBuilder
+    pub static fn array() -> JsonBuilder
     {
         new JsonBuilder {
             value: JsonValue::Array()
         }
     }
 
-    static fn null() -> JsonBuilder
+    pub static fn null() -> JsonBuilder
     {
         new JsonBuilder {
             value: JsonValue::Null()
         }
     }
 
-    static fn integer(value: i64) -> JsonBuilder
+    pub static fn integer(value: i64) -> JsonBuilder
     {
         new JsonBuilder {
             value: JsonValue::Integer(value)
         }
     }
 
-    static fn string(value: String) -> JsonBuilder
+    pub static fn string(value: String) -> JsonBuilder
     {
         new JsonBuilder {
             value: JsonValue::String(value)
         }
     }
 
-    static fn boolean(value: bool) -> JsonBuilder
+    pub static fn boolean(value: bool) -> JsonBuilder
     {
         new JsonBuilder {
             value: JsonValue::Boolean(value)
@@ -53,7 +53,7 @@ impl JsonBuilder
 
 
 
-    fn set(
+    pub fn set(
         self: &mut Self,
         key: String,
         value: JsonValue
@@ -71,7 +71,7 @@ impl JsonBuilder
         return self;
     }
 
-    fn push(
+    pub fn push(
         self: &mut Self,
         value: JsonValue
     ) -> &mut Self
@@ -88,7 +88,7 @@ impl JsonBuilder
         return self;
     }
 
-    fn build(self: Self) -> JsonValue
+    pub fn build(self: Self) -> JsonValue
     {
         self.value
     }

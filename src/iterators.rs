@@ -5,7 +5,8 @@
 //! lowering; method and associated-type checking remains in the normal trait
 //! and surface-type infrastructure.
 //! This is an AST transform: no iterable-specific runtime, hidden integer IDs,
-//! or special-purpose LLVM opcodes. Range iteration continues to use `a..b`.
+//! or special-purpose LLVM opcodes. Range syntax is already lowered by the
+//! parser to the same Iterator protocol as an explicit iterator value.
 use crate::ast::{self, Expr, Item, Stmt, UnaryOp};
 use std::collections::HashMap;
 
@@ -97,6 +98,39 @@ impl IteratorLowerer {
                 iterable,
                 body,
             } => {
+                let (borrow_iterator, iterable) = match iterable {
+                    Expr::Call(marker, args)
+                        if marker == "__nova_internal_iteratormut" && args.len() == 1 =>
+                    {
+                        (true, args[0].clone())
+                    }
+                    other => (false, other.clone()),
+                };
+                // The parser represents `a..b` with a private marker so
+                // standalone AST tests (which do not load std) can retain
+                // the old typed range lowering. A real package has the
+                // builtin Iterator language item, so the same marker is
+                // materialized as std::iter::range::Range::new and follows
+                // the normal Iterator::next path below.
+                if let Expr::Call(marker, args) = &iterable {
+                    if marker == "__nova_internal_range" && args.len() == 2 {
+                        if !self.trait_iterator {
+                            return vec![Stmt::For {
+                                name: name.clone(),
+                                start: args[0].clone(),
+                                end: args[1].clone(),
+                                body: self.statement_list(body),
+                            }];
+                        }
+                    }
+                }
+                let iterable = match &iterable {
+                    Expr::Call(marker, args)
+                        if marker == "__nova_internal_range" && args.len() == 2 => {
+                        Expr::Call("std::iter::range::Range::new".into(), args.clone())
+                    }
+                    other => other.clone(),
+                };
                 let unique = self.next_id;
                 self.next_id += 1;
                 let collection_name = format!("__nova_foreach_collection_{unique}");
@@ -105,12 +139,12 @@ impl IteratorLowerer {
                 // Borrow a named collection rather than implicitly copying a
                 // potentially owning struct (such as std::old::vec::Int64Vector).
                 // A temporary expression is evaluated exactly once.
-                let (source_definition, collection_ref) = match iterable {
+                let (source_definition, collection_ref) = match &iterable {
                     Expr::Var(existing_name) => (None, Expr::Var(existing_name.clone())),
                     _ => (
                         Some(Stmt::Let {
                             name: collection_name.clone(),
-                            mutable: self.trait_iterator,
+                            mutable: self.trait_iterator || borrow_iterator,
                             ty: None,
                             init: iterable.clone(),
                             defer: None,
@@ -148,7 +182,12 @@ impl IteratorLowerer {
                         name: cursor_name,
                         mutable: true,
                         ty: None,
-                        init: if self.trait_iterator {
+                        init: if self.trait_iterator && borrow_iterator {
+                            Expr::AddressOf {
+                                mutable: true,
+                                value: Box::new(collection_ref),
+                            }
+                        } else if self.trait_iterator {
                             collection_ref
                         } else {
                             make_call(
@@ -256,6 +295,13 @@ impl IteratorLowerer {
                     let mut function = function.clone();
                     function.body = self.statement_list(&function.body);
                     Item::Function(function)
+                }
+                Item::Struct(structure) => {
+                    let mut structure = structure.clone();
+                    for method in &mut structure.methods {
+                        method.body = self.statement_list(&method.body);
+                    }
+                    Item::Struct(structure)
                 }
                 Item::Impl(block) => {
                     let mut block = block.clone();

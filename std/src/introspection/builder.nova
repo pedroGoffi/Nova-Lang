@@ -1,13 +1,13 @@
 use std::introspection::meta::Type;
 
-pub annotation RequiredArgsConstructor() on struct, class;
+pub annotation RequiredArgsConstructor() on class;
 
 #[processor(RequiredArgsConstructor)]
 fn add_required_constructor(
-    target: &mut Type, 
+    target: &mut Type,
     annotation: RequiredArgsConstructor
 ) -> () {
-    let constructor = quote fn new() -> Self {
+    let constructor = quote static fn new() -> Self {
         return new Self {};
     };
 

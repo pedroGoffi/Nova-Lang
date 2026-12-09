@@ -1,6 +1,6 @@
 use std::introspection::meta::Type;
 
-pub annotation Getters() on struct, class;
+pub annotation Getters() on class;
 
 #[processor(Getters)]
 fn add_getters(

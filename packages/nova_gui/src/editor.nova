@@ -103,14 +103,14 @@ impl TextBuffer {
         }
         return true;
     }
-    fn copy_range_from(self: &mut TextBuffer, source: &TextBuffer, start: Size, end: Size) -> () {
+    fn copy_range_from(self: &mut TextBuffer, source_data: *mut u8, source_length: Size, start: Size, end: Size) -> () {
         self.clear();
-        if end <= start || start >= source.length { return; }
+        if end <= start || start >= source_length { return; }
         let mut finish = end;
-        if finish > source.length { finish = source.length; }
+        if finish > source_length { finish = source_length; }
         let count = finish - start;
         self.reserve(count + 1);
-        unsafe { core::copy(self.data, raw::element_at::<u8>(source.data, start) as (*const u8), count); }
+        unsafe { core::copy(self.data, raw::element_at::<u8>(source_data, start) as (*const u8), count); }
         self.length = count;
         let terminator: *mut u8 = unsafe { raw::element_at::<u8>(self.data, self.length) };
         unsafe { *terminator = 0; }
@@ -376,9 +376,9 @@ impl TextEditor {
     }
 
     fn copy_active_range(self: &mut TextEditor, start: Size, end: Size) -> () {
-        if self.active_buffer == 1 { self.kill_ring.copy_range_from(&self.second_buffer, start, end); return; }
-        if self.active_buffer == 2 { self.kill_ring.copy_range_from(&self.third_buffer, start, end); return; }
-        self.kill_ring.copy_range_from(&self.content, start, end);
+        if self.active_buffer == 1 { self.kill_ring.copy_range_from(self.second_buffer.data, self.second_buffer.length, start, end); return; }
+        if self.active_buffer == 2 { self.kill_ring.copy_range_from(self.third_buffer.data, self.third_buffer.length, start, end); return; }
+        self.kill_ring.copy_range_from(self.content.data, self.content.length, start, end);
         return;
     }
 

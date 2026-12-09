@@ -1,7 +1,9 @@
 [package]
 name = "basics"
 version = "0.1.0"
-entry = "src/main.nova"
+main = "Application::main"
 
 [dependencies]
 std = { builtin = "std" }
+nova_orm = { path = "../../../packages/nova_orm" }
+nova_backend = { path = "../../../packages/nova_backend" }

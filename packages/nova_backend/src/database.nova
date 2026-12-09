@@ -1,0 +1,41 @@
+use std::concurrency::task::Task;
+use std::database::postgres::{Params, Pool, ResultSet};
+use std::error::error::Error;
+use std::error::result::Result;
+use nova_orm::postgres::{connect, new_params};
+
+// Backend-facing database service. The pool is created once at the
+// composition root and then shared by request handlers through borrowed
+// methods; query values remain parameterized all the way to libpq.
+pub class Database {
+    pool: Pool
+}
+
+impl Database {
+    pub static fn connect(dsn: str, size: i32) -> Result<Self,Error> {
+        match connect(dsn, size) {
+            Ok(pool) => { return Ok(new Database { pool: pool }); }
+            Err(error) => { return Err(error); }
+        }
+    }
+
+    pub fn params(self: &Database) -> Params { return new_params(); }
+
+    pub fn query(self: &Database, sql: str, params: &Params) -> Result<ResultSet,Error> {
+        return self.pool.query(sql, params);
+    }
+
+    pub fn execute(self: &Database, sql: str, params: &Params) -> Result<i64,Error> {
+        return self.pool.execute(sql, params);
+    }
+
+    pub fn query_async(self: &Database, sql: str, params: &Params) -> Task<u64> {
+        return self.pool.query_async(sql, params);
+    }
+
+    pub fn finish_async(self: &Database, operation: u64) -> Result<ResultSet,Error> {
+        return self.pool.finish_async(operation);
+    }
+
+    pub fn size(self: &Database) -> i32 { return self.pool.size(); }
+}

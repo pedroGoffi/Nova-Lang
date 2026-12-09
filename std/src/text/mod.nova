@@ -11,3 +11,4 @@ pub mod encoding;
 pub mod unicode;
 pub mod cstr;
 pub mod interner;
+pub mod regex;

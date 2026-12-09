@@ -17,6 +17,17 @@ impl Writer {
     static fn new(descriptor: i32) -> Self {
         return new Writer { descriptor: descriptor };
     }
+
+    // Go-like stream factories. The descriptor never leaks into application
+    // code unless a caller deliberately chooses the low-level constructor.
+    static fn stdout() -> Self {
+        return Writer::new(1);
+    }
+
+    static fn stderr() -> Self {
+        return Writer::new(2);
+    }
+
     [[unsafe]] fn write_raw(self: &Writer, value: str) -> i64 {
         unsafe { return write_bytes(self.descriptor, address(value), text_size(value)); }
     }
@@ -63,5 +74,5 @@ impl File
 }
 
 
-let stdout: Writer = Writer::new(1);
-let stderr: Writer = Writer::new(1);
+let stdout: Writer = Writer::stdout();
+let stderr: Writer = Writer::stderr();

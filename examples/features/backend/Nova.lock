@@ -1,6 +1,30 @@
 # Nova.lock v2 - path dependencies and source snapshots (non-cryptographic)
-backend_example 0.1.0 path=/home/pedro/Desenvolvimento/nova-core-0.7-foundations/examples/features/backend hash=88e9eefc51263f1e
-nova_backend 0.1.0 path=/home/pedro/Desenvolvimento/nova-core-0.7-foundations/packages/nova_backend hash=c3402fbe66209639
-std 0.20.0 builtin hash=99a226b8e30e7093
-source /home/pedro/Desenvolvimento/nova-core-0.7-foundations/examples/features/backend/src/main.nova hash=88e9eefc51263f1e
-source /home/pedro/Desenvolvimento/nova-core-0.7-foundations/packages/nova_backend/src/lib.nova hash=c3402fbe66209639
+backend_example 0.1.0 path=/home/pedro/Desenvolvimento/nova-core-0.7-foundations/examples/features/backend hash=e2d0d9541e789c72
+nova_backend 0.1.0 path=/home/pedro/Desenvolvimento/nova-core-0.7-foundations/packages/nova_backend hash=601710a7104847b7
+nova_orm 0.1.0 path=/home/pedro/Desenvolvimento/nova-core-0.7-foundations/packages/nova_orm hash=7dc7c704ede33d19
+json 0.1.0 path=/home/pedro/Desenvolvimento/nova-core-0.7-foundations/packages/json hash=96236d50e6c8f483
+std 0.20.0 builtin hash=f402d530faddc73c
+source /home/pedro/Desenvolvimento/nova-core-0.7-foundations/examples/features/backend/src/main.nova hash=e2d0d9541e789c72
+source /home/pedro/Desenvolvimento/nova-core-0.7-foundations/packages/nova_backend/src/lib.nova hash=601710a7104847b7
+source /home/pedro/Desenvolvimento/nova-core-0.7-foundations/packages/nova_backend/src/config.nova hash=df9ccfb41d25379c
+source /home/pedro/Desenvolvimento/nova-core-0.7-foundations/packages/nova_backend/src/container.nova hash=0eae09f91722278b
+source /home/pedro/Desenvolvimento/nova-core-0.7-foundations/packages/nova_backend/src/http.nova hash=21b6e7e31891076f
+source /home/pedro/Desenvolvimento/nova-core-0.7-foundations/packages/nova_backend/src/http/request.nova hash=2097a51559ebc6da
+source /home/pedro/Desenvolvimento/nova-core-0.7-foundations/packages/nova_backend/src/http/response.nova hash=e37a81b506acc557
+source /home/pedro/Desenvolvimento/nova-core-0.7-foundations/packages/nova_backend/src/middleware.nova hash=a2bc94ff197214e0
+source /home/pedro/Desenvolvimento/nova-core-0.7-foundations/packages/nova_backend/src/route.nova hash=3062a17f53c4d8a3
+source /home/pedro/Desenvolvimento/nova-core-0.7-foundations/packages/nova_backend/src/router.nova hash=8748756c5ea3379e
+source /home/pedro/Desenvolvimento/nova-core-0.7-foundations/packages/nova_backend/src/providers.nova hash=623186d079f6eab5
+source /home/pedro/Desenvolvimento/nova-core-0.7-foundations/packages/nova_backend/src/server.nova hash=b4edc5e57b2e1f42
+source /home/pedro/Desenvolvimento/nova-core-0.7-foundations/packages/nova_backend/src/application.nova hash=a6d7b21fd9ca86b7
+source /home/pedro/Desenvolvimento/nova-core-0.7-foundations/packages/nova_backend/src/database.nova hash=ff19a6102c94ad92
+source /home/pedro/Desenvolvimento/nova-core-0.7-foundations/packages/nova_backend/src/spring.nova hash=106d10014a332465
+source /home/pedro/Desenvolvimento/nova-core-0.7-foundations/packages/nova_orm/src/lib.nova hash=7dc7c704ede33d19
+source /home/pedro/Desenvolvimento/nova-core-0.7-foundations/packages/nova_orm/src/postgres.nova hash=122bba846715683d
+source /home/pedro/Desenvolvimento/nova-core-0.7-foundations/packages/nova_orm/src/model.nova hash=a543f9f96d2c31c3
+source /home/pedro/Desenvolvimento/nova-core-0.7-foundations/packages/json/src/lib.nova hash=96236d50e6c8f483
+source /home/pedro/Desenvolvimento/nova-core-0.7-foundations/packages/json/src/json/mod.nova hash=13df632e86cb80f6
+source /home/pedro/Desenvolvimento/nova-core-0.7-foundations/packages/json/src/json/parser.nova hash=cc9e6396ce1ea04b
+source /home/pedro/Desenvolvimento/nova-core-0.7-foundations/packages/json/src/json/value.nova hash=0bcf32f553dd6227
+source /home/pedro/Desenvolvimento/nova-core-0.7-foundations/packages/json/src/json/printer.nova hash=b5b75d5c71841f18
+source /home/pedro/Desenvolvimento/nova-core-0.7-foundations/packages/json/src/json/builder.nova hash=91c12054a83ef931

@@ -1,0 +1,63 @@
+import std;
+use std::io;
+use std::collections::vec::Vec;
+
+class SearchConfigError : Exception {}
+
+fn configured_target() raises SearchConfigError -> i64 {
+    throw new SearchConfigError {};
+}
+
+impl Vec<i64> 
+{
+    fn bsearch(self: &Vec<i64>, target: i64, out index: i64) -> () {
+        let mut left: i64 = 0;
+        let mut right: i64 = self.len() as i64 - 1;
+        index = -1;
+        while left <= right {
+            let middle: i64 = left + (right - left) / 2;
+            let value = self.get(middle);
+
+            if value == target { 
+                index = middle; 
+                break;
+            }
+            if value < target {
+                left = middle + 1;
+            } else {
+                right = middle - 1;
+            }
+        }        
+    }
+}
+class Application {
+    static fn main() -> i32 {
+    let mut generated_sum: i32 = 0;
+    for i in 0..10 { generated_sum += i; }
+
+    let mut explicit_iterator = std::iter::range::Range::new::<i32>(0, 5);
+    let mut iterator_sum: i32 = 0;
+    for i in iteratormut explicit_iterator { iterator_sum += i; }
+    let direct_iterator = std::iter::range::Range::new::<i32>(0, 3);
+    let mut direct_sum: i32 = 0;
+    for i in direct_iterator { direct_sum += i; }
+    if generated_sum != 45 || iterator_sum != 10 || direct_sum != 3 || explicit_iterator.remaining() != 0 { return 2; }
+
+    let mut nums: Vec<i64> = Vec::new::<i64>();
+    nums.push(1);
+    nums.push(4);
+    nums.push(8);
+    nums.push(15);
+    nums.push(23);
+    nums.push(42);
+    nums.push(99);
+    let target: i64 = try {
+        configured_target()
+    } catch error: SearchConfigError {
+        23
+    };
+    nums.bsearch(target, out let index);    
+    println!("target = {target}, index={index}");
+    return 0;
+}
+}

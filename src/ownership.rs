@@ -695,6 +695,68 @@ impl Checker<'_> {
                 }
                 Ok(None)
             }
+            ExprKind::TryCatch {
+                body,
+                handlers,
+                result,
+                ..
+            } => {
+                // An exception can leave the body at any point, so the catch
+                // branch starts from the pre-body ownership state. The normal
+                // branch gets its own copy and both exits are merged just like
+                // an ordinary value-producing conditional.
+                let before = state.clone();
+                let mut on_normal = before.clone();
+                let normal_exits = self.visit_block(body, &mut on_normal)?;
+                let mut reachable = Vec::new();
+                if !normal_exits {
+                    reachable.push(on_normal);
+                }
+                for handler in handlers {
+                    let mut on_handler = before.clone();
+                    if !self.visit_block(&mut handler.body, &mut on_handler)? {
+                        reachable.push(on_handler);
+                    }
+                }
+                let mut reachable = reachable.into_iter();
+                let Some(mut merged) = reachable.next() else {
+                    return Err(
+                        "all native exception paths return before yielding an expression".into(),
+                    );
+                };
+                for next in reachable {
+                    let left_state = merged.clone();
+                    for (position, (left, right)) in left_state
+                        .available
+                        .iter()
+                        .zip(&next.available)
+                        .enumerate()
+                    {
+                        merged.available[position] = if left == right {
+                            *left
+                        } else {
+                            Availability::MaybeMoved
+                        };
+                    }
+                    merge_slots(&mut merged, &left_state, &next);
+                    merge_fields(&mut merged, &left_state, &next);
+                    self.merge_loans(&mut merged, &left_state, &next)?;
+                }
+                *state = merged;
+                if let Some(local) = result {
+                    // Unlike `if`/`block`, the synthetic result of a native
+                    // catch is assigned by MIR at the normal/handler join;
+                    // HIR only carries the destination in this expression.
+                    // Mark it initialized before applying the surrounding
+                    // expression's use mode.
+                    state.available[*local] = Availability::Available;
+                    if mode == UseMode::Consume && owned {
+                        self.ensure_not_borrowed(state, *local, "move")?;
+                        state.available[*local] = Availability::Moved;
+                    }
+                }
+                Ok(None)
+            }
 
             ExprKind::AddressOf { place, mutable } => {
                 let root = place.root;
@@ -1036,6 +1098,11 @@ impl Checker<'_> {
                 self.inspect(right, state, UseMode::Read)?;
                 Ok(None)
             }
+            ExprKind::ExceptionThrow(value) => {
+                self.inspect(value, state, UseMode::Consume)?;
+                Ok(None)
+            }
+            ExprKind::ExceptionLeave | ExprKind::ExceptionTake => Ok(None),
             ExprKind::DropArray { .. } | ExprKind::DropStruct { .. } // Generated cleanup, not ordinary user code.
             | ExprKind::FunctionRef(_)
             | ExprKind::Int(_)
@@ -1212,7 +1279,9 @@ impl Checker<'_> {
                     terminates = true;
                 }
                 Stmt::Expr(expression) => {
+                    let terminates_now = matches!(&expression.kind, ExprKind::ExceptionThrow(_));
                     self.inspect(expression, state, UseMode::Consume)?;
+                    terminates |= terminates_now;
                 }
                 Stmt::If {
                     condition,
@@ -1606,6 +1675,8 @@ mod loan_join_tests {
             body: vec![],
             kind: hir::FunctionKind::Defined,
             c_variadic: false,
+            native_error: None,
+            is_comptime: false,
         };
         (types, function)
     }

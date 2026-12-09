@@ -75,7 +75,8 @@ fn factorial_program() -> Vec<Instruction> {
     return code.finish();
 }
 
-fn main() -> i32 {
+class Application {
+    static fn main() -> i32 {
     // The external parsing package is the seed for the future source frontend.
     let mut cursor = Cursor::new("let answer = 42");
     let keyword_span = cursor.scan_identifier();
@@ -86,4 +87,5 @@ fn main() -> i32 {
     cpu.load_program(factorial_program());
     cpu.execute();
     return 0;
+}
 }

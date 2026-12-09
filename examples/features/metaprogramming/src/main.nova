@@ -10,11 +10,13 @@ class FormatSamples {
 }
 
 
-fn main() -> i32 {
+class Application {
+    static fn main() -> i32 {
     let samples = FormatSamples::new(
         sigma: true,
         magic: 69420
     );
     println!("----\n{:?}\n-----", samples);
     0
+}
 }

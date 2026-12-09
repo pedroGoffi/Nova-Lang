@@ -80,7 +80,7 @@ fn builtin_attribute(name: &str, target: &str) -> bool {
 fn builtin_effect(name: &str) -> bool {
     matches!(
         name,
-        "async" | "throws" | "unsafe" | "io" | "blocking" | "alloc" | "spawn" | "cancel"
+        "async" | "raises" | "unsafe" | "io" | "blocking" | "alloc" | "spawn" | "cancel"
     )
 }
 
@@ -159,8 +159,24 @@ impl Registry {
                         if a.name != "builtin" {
                             continue;
                         }
+                        // Class language types identify themselves explicitly:
+                        // `#[builtin(Object)] class Object {}`. Slice/args/
+                        // iterator builtins keep their existing kind argument.
+                        if t.is_class && a.args.len() == 1 && a.args[0] == t.name {
+                            let origin = qual(ns, &t.name);
+                            if self
+                                .builtins
+                                .insert(origin.clone(), "class".into())
+                                .is_some()
+                            {
+                                return Err(format!(
+                                    "error[NOVA-META024]: duplicate builtin declaration for '{origin}'"
+                                ));
+                            }
+                            continue;
+                        }
                         if a.args.len() != 1 || !matches!(a.args[0].as_str(), "slice" | "args") {
-                            return Err(format!("error[NOVA-META024]: #[builtin] on '{}' expects exactly one supported kind: slice or args", qual(ns, &t.name)));
+                            return Err(format!("error[NOVA-META024]: #[builtin(slice)] or #[builtin(args)] on '{}' expects exactly one supported kind", qual(ns, &t.name)));
                         }
                         let origin = qual(ns, &t.name);
                         if self
@@ -181,7 +197,7 @@ impl Registry {
                         }
                         if a.args.len() != 1 || !matches!(a.args[0].as_str(), "slice" | "args") {
                             return Err(format!(
-                                "error[NOVA-META024]: #[builtin] on '{}' expects exactly one supported kind: slice or args",
+                                "error[NOVA-META024]: #[builtin(slice)] or #[builtin(args)] on '{}' expects exactly one supported kind",
                                 qual(ns, &t.name)
                             ));
                         }
@@ -202,7 +218,7 @@ impl Registry {
                     for a in &t.attributes {
                         if a.name == "builtin" {
                             if a.args.len() != 1 || a.args[0] != "iterator" {
-                                return Err(format!("error[NOVA-META024]: #[builtin] on '{origin}' expects exactly one supported kind: iterator"));
+                                return Err(format!("error[NOVA-META024]: #[builtin(iterator)] on '{origin}' expects exactly one supported kind"));
                             }
                             if let Some(existing) = self
                                 .builtins

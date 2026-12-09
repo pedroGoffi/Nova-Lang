@@ -2,4 +2,6 @@ import std;
 // mod loads another Nova file; its public functions are addressed by module path.
 mod math;
 
-fn main() -> i32 { return math::answer() - 42; }
+class Application {
+    static fn main() -> i32 { return math::answer() - 42; }
+}

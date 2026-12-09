@@ -1,0 +1,346 @@
+use std::abi::native::postgres;
+use std::core::option::Option;
+use std::concurrency::task::Task;
+use std::error::error::Error;
+use std::error::result::Result;
+use std::text::string::String;
+
+fn native_error(code: i32, address: u64) -> Error {
+    if address == 0 {
+        return Error::new(code, "unknown PostgreSQL error");
+    }
+    let raw: str = unsafe { std::core::borrow(address) };
+    return Error::new(code, String::from(raw).as_str());
+}
+
+fn native_text(address: u64) -> String {
+    if address == 0 {
+        return String::new();
+    }
+    let raw: str = unsafe { std::core::borrow(address) };
+    return String::from(raw);
+}
+
+pub fn valid_identifier(name: str) -> bool {
+    return unsafe { postgres::native_pg_valid_identifier(name) };
+}
+
+// Values are bound separately from SQL. This keeps the hot query path on
+// PQexecParams and prevents accidental SQL interpolation.
+pub class Params { handle: u64 }
+
+impl Params {
+    pub static fn new() -> Self {
+        let handle: u64 = unsafe { postgres::native_pg_params_new() };
+        return new Params { handle: handle };
+    }
+
+    pub fn count(self: &Params) -> i32 {
+        return unsafe { postgres::native_pg_params_count(self.handle) };
+    }
+
+    pub fn text(self: &mut Params, value: str) -> Result<(),Error> {
+        let bound = unsafe { postgres::native_pg_bind_text(self.handle, value) };
+        if bound {
+            return Ok(());
+        }
+        return Err(Error::new(-1, "could not bind PostgreSQL text parameter"));
+    }
+
+    pub fn integer(self: &mut Params, value: i64) -> Result<(),Error> {
+        let bound = unsafe { postgres::native_pg_bind_i64(self.handle, value) };
+        if bound {
+            return Ok(());
+        }
+        return Err(Error::new(-1, "could not bind PostgreSQL integer parameter"));
+    }
+
+    pub fn boolean(self: &mut Params, value: bool) -> Result<(),Error> {
+        let bound = unsafe { postgres::native_pg_bind_bool(self.handle, value) };
+        if bound {
+            return Ok(());
+        }
+        return Err(Error::new(-1, "could not bind PostgreSQL boolean parameter"));
+    }
+
+    pub fn float(self: &mut Params, value: f64) -> Result<(),Error> {
+        let bound = unsafe { postgres::native_pg_bind_f64(self.handle, value) };
+        if bound {
+            return Ok(());
+        }
+        return Err(Error::new(-1, "could not bind PostgreSQL float parameter"));
+    }
+
+    pub fn null(self: &mut Params) -> Result<(),Error> {
+        let bound = unsafe { postgres::native_pg_bind_null(self.handle) };
+        if bound {
+            return Ok(());
+        }
+        return Err(Error::new(-1, "could not bind PostgreSQL null parameter"));
+    }
+
+    fn drop(self: Params) -> () {
+        if self.handle != 0 {
+            unsafe { postgres::native_pg_params_free(self.handle); }
+        }
+        return;
+    }
+}
+
+// A row is a non-owning view into ResultSet. It deliberately has no drop
+// method: ResultSet remains the single owner of the libpq PGresult.
+pub class Row { result: u64, index: i64 }
+
+impl Row {
+    pub fn index(self: &Row) -> i64 { return self.index; }
+
+    pub fn text(self: &Row, column: i32) -> Option<String> {
+        let address = unsafe { postgres::native_pg_cell_text(self.result, self.index, column) };
+        if address == 0 { return None; }
+        return Some(native_text(address));
+    }
+
+    pub fn text_named(self: &Row, column: str) -> Option<String> {
+        let index = unsafe { postgres::native_pg_column_index(self.result, column) };
+        if index < 0 { return None; }
+        return self.text(index);
+    }
+
+    pub fn integer(self: &Row, column: i32) -> Option<i64> {
+        let valid = unsafe { postgres::native_pg_cell_i64_valid(self.result, self.index, column) };
+        if !valid {
+            return None;
+        }
+        let value = unsafe { postgres::native_pg_cell_i64(self.result, self.index, column) };
+        return Some(value);
+    }
+
+    pub fn require_integer(self: &Row, column: i32) -> i64 {
+        match self.integer(column) {
+            Some(value) => { return value; }
+            None => {
+                std::core::panic::fail("NULL or invalid PostgreSQL integer column");
+                return 0;
+            }
+        }
+    }
+
+    pub fn boolean(self: &Row, column: i32) -> Option<bool> {
+        let valid = unsafe { postgres::native_pg_cell_bool_valid(self.result, self.index, column) };
+        if !valid {
+            return None;
+        }
+        let value = unsafe { postgres::native_pg_cell_bool(self.result, self.index, column) };
+        return Some(value);
+    }
+
+    pub fn require_boolean(self: &Row, column: i32) -> bool {
+        match self.boolean(column) {
+            Some(value) => { return value; }
+            None => {
+                std::core::panic::fail("NULL or invalid PostgreSQL boolean column");
+                return false;
+            }
+        }
+    }
+
+    pub fn require_text(self: &Row, column: i32) -> String {
+        match self.text(column) {
+            Some(value) => { return value; }
+            None => {
+                std::core::panic::fail("NULL PostgreSQL text column");
+                return String::new();
+            }
+        }
+    }
+}
+
+pub class ResultSet { handle: u64 }
+
+impl ResultSet {
+    static fn from_raw(handle: u64) -> Self { return new ResultSet { handle: handle }; }
+
+    pub fn status(self: &ResultSet) -> i32 {
+        return unsafe { postgres::native_pg_result_status(self.handle) };
+    }
+
+    pub fn is_ok(self: &ResultSet) -> bool {
+        let status = self.status();
+        return status == 1 || status == 2;
+    }
+
+    pub fn error(self: &ResultSet) -> Error {
+        let address = unsafe { postgres::native_pg_result_error(self.handle) };
+        return native_error(self.status(), address);
+    }
+
+    pub fn sqlstate(self: &ResultSet) -> String {
+        let address = unsafe { postgres::native_pg_result_sqlstate(self.handle) };
+        return native_text(address);
+    }
+
+    pub fn affected(self: &ResultSet) -> i64 {
+        return unsafe { postgres::native_pg_affected(self.handle) };
+    }
+
+    pub fn rows(self: &ResultSet) -> i64 {
+        return unsafe { postgres::native_pg_rows(self.handle) };
+    }
+
+    pub fn columns(self: &ResultSet) -> i32 {
+        return unsafe { postgres::native_pg_columns(self.handle) };
+    }
+
+    pub fn column_name(self: &ResultSet, index: i32) -> String {
+        let address = unsafe { postgres::native_pg_column_name(self.handle, index) };
+        return native_text(address);
+    }
+
+    pub fn row(self: &ResultSet, index: i64) -> Option<Row> {
+        if index < 0 || index >= self.rows() { return None; }
+        return Some(new Row { result: self.handle, index: index });
+    }
+
+    pub fn is_null(self: &ResultSet, row: i64, column: i32) -> bool {
+        return unsafe { postgres::native_pg_is_null(self.handle, row, column) };
+    }
+
+    fn drop(self: ResultSet) -> () {
+        if self.handle != 0 {
+            unsafe { postgres::native_pg_result_free(self.handle); }
+        }
+        return;
+    }
+}
+
+async fn poll_async_query(pool: u64, sql_address: u64, params: u64) -> u64 {
+    let sql: str = unsafe { std::core::borrow(sql_address) };
+    let mut operation: u64 = 0;
+    while operation == 0 {
+        let started = unsafe { postgres::native_pg_pool_async_start(pool, sql, params) };
+        operation = started;
+        if operation == 0 {
+            let pause = std::concurrency::task::delay_handle(1);
+            let ignored: i64 = await pause;
+            unsafe { std::abi::native::coro::native_drop(pause); }
+        }
+    }
+    while true {
+        let done = unsafe { postgres::native_pg_async_done(operation) };
+        if done { break; }
+        let pause = std::concurrency::task::delay_handle(1);
+        let ignored: i64 = await pause;
+        unsafe { std::abi::native::coro::native_drop(pause); }
+    }
+    return operation;
+}
+
+pub class Pool { handle: u64 }
+
+impl Pool {
+    pub static fn connect(dsn: str, size: i32) -> Result<Self,Error> {
+        let handle = unsafe { postgres::native_pg_pool_connect(dsn, size) };
+        if handle == 0 {
+            return Err(Error::new(-1, "could not allocate PostgreSQL pool"));
+        }
+        let mut pool = new Pool { handle: handle };
+        let connected = unsafe { postgres::native_pg_pool_connected(handle) };
+        if !connected {
+            let address = unsafe { postgres::native_pg_pool_error(handle) };
+            let error = native_error(-1, address);
+            pool.close();
+            return Err(error);
+        }
+        return Ok(pool);
+    }
+
+    pub fn size(self: &Pool) -> i32 {
+        return unsafe { postgres::native_pg_pool_size(self.handle) };
+    }
+
+    pub fn params(self: &Pool) -> Params { return Params::new(); }
+
+    pub fn query(self: &Pool, sql: str, params: &Params) -> Result<ResultSet,Error> {
+        let result = unsafe { postgres::native_pg_pool_query(self.handle, sql, params.handle) };
+        if result == 0 {
+            let address = unsafe { postgres::native_pg_pool_error(self.handle) };
+            return Err(native_error(-1, address));
+        }
+        let wrapped = ResultSet::from_raw(result);
+        if !wrapped.is_ok() {
+            return Err(wrapped.error());
+        }
+        return Ok(wrapped);
+    }
+
+    pub fn execute(self: &Pool, sql: str, params: &Params) -> Result<i64,Error> {
+        let result = self.query(sql, params);
+        match result {
+            Ok(value) => { return Ok(value.affected()); }
+            Err(error) => { return Err(error); }
+        }
+    }
+
+    pub fn begin(self: &Pool) -> Result<(),Error> {
+        let params = Params::new();
+        match self.execute("BEGIN", &params) {
+            Ok(ignored) => { return Ok(()); }
+            Err(error) => { return Err(error); }
+        }
+    }
+
+    pub fn commit(self: &Pool) -> Result<(),Error> {
+        let params = Params::new();
+        match self.execute("COMMIT", &params) {
+            Ok(ignored) => { return Ok(()); }
+            Err(error) => { return Err(error); }
+        }
+    }
+
+    pub fn rollback(self: &Pool) -> Result<(),Error> {
+        let params = Params::new();
+        match self.execute("ROLLBACK", &params) {
+            Ok(ignored) => { return Ok(()); }
+            Err(error) => { return Err(error); }
+        }
+    }
+
+    // The task returns an opaque operation result because the bootstrap async
+    // ABI transports scalar values. `finish_async` turns it into ResultSet
+    // without weakening the typed synchronous API.
+    pub fn query_async(self: &Pool, sql: str, params: &Params) -> Task<u64> {
+        let handle = poll_async_query(self.handle, std::core::address(sql), params.handle);
+        return unsafe { std::concurrency::task::manage_typed::<u64>(handle) };
+    }
+
+    pub fn finish_async(self: &Pool, operation: u64) -> Result<ResultSet,Error> {
+        let error_address = unsafe { postgres::native_pg_async_error(operation) };
+        if error_address != 0 {
+            let error = native_error(-1, error_address);
+            let result = unsafe { postgres::native_pg_async_result(operation) };
+            if result != 0 { unsafe { postgres::native_pg_result_free(result); } }
+            return Err(error);
+        }
+        let result = unsafe { postgres::native_pg_async_result(operation) };
+        if result == 0 { return Err(Error::new(-1, "asynchronous PostgreSQL query failed")); }
+        let wrapped = ResultSet::from_raw(result);
+        if !wrapped.is_ok() { return Err(wrapped.error()); }
+        return Ok(wrapped);
+    }
+
+    pub fn close(self: &mut Pool) -> () {
+        if self.handle != 0 {
+            let handle = self.handle;
+            self.handle = 0;
+            unsafe { postgres::native_pg_pool_close(handle); }
+        }
+        return;
+    }
+
+    fn drop(self: Pool) -> () {
+        if self.handle != 0 {
+            unsafe { postgres::native_pg_pool_close(self.handle); }
+        }
+        return;
+    }
+}

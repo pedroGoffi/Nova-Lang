@@ -4,7 +4,7 @@
 //! constructors, not source-string evaluation or host I/O. Macro bodies are
 //! interpreted using a bounded, deterministic subset of normal Nova AST.
 //! Every generated declaration goes through ordinary surface/HIR/ownership.
-use crate::ast::{self, Expr, Function, Item, Stmt, TypeRef};
+use crate::ast::{self, AstMutator, Expr, Function, Item, Stmt, TypeRef};
 use std::collections::{HashMap, HashSet};
 
 const MAX_STEPS: usize = 100_000;
@@ -44,9 +44,11 @@ enum Value {
     Fields(Vec<ast::Field>),
     Method(ast::Function),
     Methods(Vec<ast::Function>),
+    Members,
     Arguments(Vec<String>),
     Type(TypeRef),
     Expression(Expr),
+    Quoted(Vec<Stmt>),
     Declaration(Item),
     Declarations(Vec<Item>),
 }
@@ -81,6 +83,12 @@ impl Value {
             _ => Err("expected MetaMethod".into()),
         }
     }
+    fn function(self) -> Result<ast::Function, String> {
+        match self {
+            Self::Declaration(Item::Function(function)) => Ok(function),
+            _ => Err("expected MetaFunction declaration".into()),
+        }
+    }
     fn field(self) -> Result<ast::Field, String> {
         match self {
             Self::Field(f) => Ok(f),
@@ -103,6 +111,12 @@ impl Value {
         match self {
             Self::Expression(e) => Ok(e),
             _ => Err("expected MetaExpr".into()),
+        }
+    }
+    fn quoted(self) -> Result<Vec<Stmt>, String> {
+        match self {
+            Self::Quoted(body) => Ok(body),
+            _ => Err("expected quoted Nova AST fragment".into()),
         }
     }
     fn declaration(self) -> Result<Item, String> {
@@ -165,6 +179,7 @@ struct Engine {
     emitted: usize,
     generation_phase: usize,
     decorator_orders: HashMap<String, (u8, i64)>,
+    pending_members: Vec<Function>,
 }
 impl Engine {
     fn new(program: &ast::Program) -> Result<Self, String> {
@@ -185,6 +200,7 @@ impl Engine {
             emitted: 0,
             generation_phase: 0,
             decorator_orders,
+            pending_members: Vec::new(),
         };
         result.collect(&program.items, "", false)?;
         collect_validation_methods(&program.items, "", &mut result.explicit_validators);
@@ -219,7 +235,6 @@ impl Engine {
                         if marker.args.len() != 1
                             || f.params.len() != 2
                             || !f.generics.is_empty()
-                            || !matches!(&f.result,TypeRef::Named(n) if n=="()")
                         {
                             return Err(format!("error[NOVA-PROC014]: invalid #[processor] signature on '{fullname}'"));
                         }
@@ -229,6 +244,15 @@ impl Engine {
                         let valid_type_target = matches!(&f.params[0].ty,
                             TypeRef::Reference{mutable:true,inner}
                                 if matches!(inner.as_ref(),TypeRef::Named(n) if n=="Type" || n.ends_with("::Type")));
+                        let valid_unit_result = matches!(&f.result, TypeRef::Named(n) if n == "()");
+                        let valid_type_declaration_result = matches!(&f.result, TypeRef::Named(n)
+                            if n.rsplit("::").next() == Some("MetaDecl")
+                                || n.rsplit("::").next() == Some("MetaDecls"));
+                        if !valid_unit_result
+                            && !(valid_type_target && valid_type_declaration_result)
+                        {
+                            return Err(format!("error[NOVA-PROC014]: invalid #[processor] result on '{fullname}'"));
+                        }
                         let valid_annotation = matches!(&f.params[1].ty,TypeRef::Named(n)
                             if n.rsplit("::").next()==Some(marker.args[0].as_str()));
                         if (!valid_function_target && !valid_type_target) || !valid_annotation {
@@ -252,6 +276,7 @@ impl Engine {
                                 "error[NOVA-PROC014]: duplicate processor for '{key}'"
                             ));
                         }
+                        self.functions.insert(fullname, (f.clone(), ns.to_string()));
                         continue;
                     }
                     for attribute in &f.attributes {
@@ -303,14 +328,17 @@ impl Engine {
                                         | "try_expr"
                                         | "call0"
                                         | "call3"
+                                        | "call4"
                                         | "borrow"
                                         | "method_call0"
                                         | "method_call1"
+                                        | "method_call2"
                                         | "sequence"
                                         | "unit_expr"
                                         | "bool_expr"
                                         | "has_arg"
                                         | "int_arg"
+                                        | "bool_arg"
                                         | "string_arg"
                                         | "argument_key"
                                         | "add_field"
@@ -1163,7 +1191,7 @@ impl Engine {
                 match destination {
                     Expr::Field(owner,field)=>match *owner {
                         Expr::Var(root)=>Ok(Value::Expression(Expr::Block(vec![
-                            Stmt::FieldSet{root,field,op:None,value},
+                            Stmt::FieldSet{root,field,index:None,op:None,value},
                             Stmt::Tail(Expr::Unit),
                         ]))),
                         _=>Err("error[NOVA-PROC005]: assign currently requires a field on a named variable".into()),
@@ -1181,7 +1209,11 @@ impl Engine {
                 arity!(1);
                 let name = values[0].clone().text()?;
                 valid_type_path(&name)?;
-                Ok(Value::Expression(Expr::Var(name)))
+                // A path supplied by a Nova processor is normally a callback
+                // (for example `Controller::get`), not a local variable.
+                // Preserve that intent so generated Spring routes typecheck
+                // as function references.
+                Ok(Value::Expression(Expr::FunctionRef(name)))
             }
             "int_expr" => {
                 arity!(1);
@@ -1229,6 +1261,19 @@ impl Engine {
                     format!("error[NOVA-PROC011]: argument '{key}' must be an integer")
                 })?;
                 Ok(Value::Int(number))
+            }
+            "bool_arg" => {
+                arity!(2);
+                let key = values[1].clone().text()?;
+                let arguments = values[0].clone().arguments()?;
+                let raw = metadata_value(&arguments, &key)?.ok_or_else(|| {
+                    format!("error[NOVA-PROC011]: required argument '{key}' is missing")
+                })?;
+                match raw {
+                    "true" => Ok(Value::Bool(true)),
+                    "false" => Ok(Value::Bool(false)),
+                    _ => Err(format!("error[NOVA-PROC011]: argument '{key}' must be boolean")),
+                }
             }
             "string_arg" => {
                 arity!(2);
@@ -1329,6 +1374,20 @@ impl Engine {
                     ],
                 )))
             }
+            "call4" => {
+                arity!(5);
+                let path = values[0].clone().text()?;
+                valid_type_path(&path)?;
+                Ok(Value::Expression(Expr::Call(
+                    path,
+                    vec![
+                        values[1].clone().expression()?,
+                        values[2].clone().expression()?,
+                        values[3].clone().expression()?,
+                        values[4].clone().expression()?,
+                    ],
+                )))
+            }
             "borrow" => {
                 arity!(1);
                 Ok(Value::Expression(Expr::AddressOf {
@@ -1419,6 +1478,21 @@ impl Engine {
                     Box::new(receiver),
                     name,
                     vec![values[2].clone().expression()?],
+                    vec![],
+                )))
+            }
+            "method_call2" => {
+                arity!(4);
+                let receiver = values[0].clone().expression()?;
+                let name = values[1].clone().text()?;
+                valid_ident(&name)?;
+                Ok(Value::Expression(Expr::MethodCall(
+                    Box::new(receiver),
+                    name,
+                    vec![
+                        values[2].clone().expression()?,
+                        values[3].clone().expression()?,
+                    ],
                     vec![],
                 )))
             }
@@ -1578,6 +1652,7 @@ impl Engine {
                     generics: vec![],
                     concept_bounds: vec![],
                     fields: vec![],
+                    methods: vec![],
                     attributes: vec![],
                     is_class: false,
                     parent: None,
@@ -1748,8 +1823,46 @@ impl Engine {
             ));
         }
         let mut vars = f.params.iter().map(|p| p.name.clone()).zip(args).collect();
-        self.block(&f.body, &fn_ns, &mut vars, depth)?
-            .ok_or_else(|| format!("error[NOVA-PROC005]: '{resolved}' did not return a value"))
+        match self.block(&f.body, &fn_ns, &mut vars, depth)? {
+            Some(value) => Ok(value),
+            None if f.result == TypeRef::Named("()".into()) => Ok(Value::Unit),
+            None => Err(format!(
+                "error[NOVA-PROC005]: '{resolved}' did not return a value"
+            )),
+        }
+    }
+    fn quote_bindings(vars: &HashMap<String, Value>) -> HashMap<String, String> {
+        let mut bindings = HashMap::new();
+        for (name, value) in vars {
+            match value {
+                Value::Text(text) => {
+                    bindings.insert(name.clone(), text.clone());
+                }
+                Value::Field(field) => {
+                    bindings.insert(format!("{name}.name"), field.name.clone());
+                }
+                Value::Target(target, _, _) => {
+                    bindings.insert(format!("{name}.name"), target.name.clone());
+                }
+                _ => {}
+            }
+        }
+        bindings
+    }
+    fn materialize_quote(
+        &mut self,
+        body: &mut Vec<Stmt>,
+        vars: &HashMap<String, Value>,
+    ) -> Result<(), String> {
+        let bindings = Self::quote_bindings(vars);
+        splice_meta_variables(body, vars)?;
+        interpolate_stmts(body, &bindings, &[])?;
+        for (name, value) in vars {
+            if let Value::Field(field) = value {
+                replace_meta_field_stmts(body, name, &field.name);
+            }
+        }
+        Ok(())
     }
     fn expr(
         &mut self,
@@ -1769,12 +1882,62 @@ impl Engine {
             Expr::Unary(ast::UnaryOp::Not,v)=>Ok(Value::Bool(!self.expr(v,ns,vars,depth)?.boolean()?)),
             Expr::Str(v)=>Ok(Value::Text(v.trim_matches('"').to_string())),
             Expr::Var(v)=>vars.get(v).cloned().ok_or_else(||format!("error[NOVA-PROC005]: unknown compile-time variable '{v}'")),
+            Expr::Call(name, args) if name == "__nova_meta_quote" => {
+                let [Expr::Block(body)] = args.as_slice() else {
+                    return Err("quote expects a Nova statement block".into());
+                };
+                let mut body = body.clone();
+                self.materialize_quote(&mut body, vars)?;
+                Ok(Value::Quoted(body))
+            },
+            Expr::Call(name, args) if name == "__nova_meta_quote_function" => {
+                let (name, is_static, lambda) = match args.as_slice() {
+                    [Expr::Str(name), Expr::Lambda { params, result, body }] => {
+                        (name.trim_matches('"'), false, (params, result, body))
+                    }
+                    [Expr::Str(name), Expr::Bool(is_static), Expr::Lambda { params, result, body }] => {
+                        (name.trim_matches('"'), *is_static, (params, result, body))
+                    }
+                    _ => return Err("quote fn expects a name, optional static flag and function body".into()),
+                };
+                valid_ident(name)?;
+                let mut body = lambda.2.clone();
+                self.materialize_quote(&mut body, vars)?;
+                let attributes = if is_static {
+                    vec![ast::Attribute { name: "static".into(), args: vec![] }]
+                } else {
+                    vec![]
+                };
+                Ok(Value::Declaration(Item::Function(Function {
+                    mode: ast::FunctionMode::Normal,
+                    name: name.into(),
+                    generics: vec![],
+                    concept_bounds: vec![],
+                    params: lambda.0.clone(),
+                    variadic: false,
+                    result: lambda.1.clone(),
+                    body,
+                    is_virtual: false,
+                    is_override: false,
+                    attributes,
+                })))
+            },
             Expr::Call(name,args)=>{
                 let mut values=Vec::new();for a in args{values.push(self.expr(a,ns,vars,depth)?);}
                 self.evaluate(name,ns,values,depth+1)
             },
             Expr::MacroCall(name, args) if matches!(name.as_str(), "print" | "println" | "eprint" | "eprintln") => {
                 self.compiletime_output(name, args, ns, vars, depth)
+            },
+            Expr::MacroCall(name, args) if name == "format" => {
+                let Some(first) = args.first() else {
+                    return Err("format requires a format string".into());
+                };
+                let mut rendered = self.expr(first, ns, vars, depth)?.text()?;
+                for (key, value) in Self::quote_bindings(vars) {
+                    rendered = rendered.replace(&format!("${{{key}}}"), &value);
+                }
+                Ok(Value::Text(rendered))
             },
             // Fluent meta API in annotation functions: `return c.add_field("x", "i64");`.
             // Method calls are resolved only against declared std::meta intrinsics,
@@ -1784,7 +1947,7 @@ impl Engine {
                     return Err("error[NOVA-PROC005]: generic method calls are unavailable at comptime".into());
                 }
                 let owner=self.expr(receiver,ns,vars,depth)?;
-                if !matches!(&owner,Value::Target(..)|Value::Field(..)|Value::Method(..)|Value::Arguments(..)) {
+                if !matches!(&owner,Value::Target(..)|Value::Field(..)|Value::Method(..)|Value::Arguments(..)|Value::Members|Value::Declaration(..)) {
                     return Err("error[NOVA-PROC005]: comptime method requires a metadata receiver".into());
                 }
                 let mut inputs=vec![owner];
@@ -1795,6 +1958,24 @@ impl Engine {
                     "std::meta"
                 };
                 self.evaluate(&qualified(owner,method),ns,inputs,depth+1)
+            },
+            Expr::Field(receiver, field) => {
+                let owner = self.expr(receiver, ns, vars, depth)?;
+                match (owner, field.as_str()) {
+                    (Value::Target(target, _, _), "fields") => Ok(Value::Fields(target.fields)),
+                    (Value::Target(_, _, _), "members") => Ok(Value::Members),
+                    (Value::Target(target, _, _), "name") => Ok(Value::Text(target.name)),
+                    (Value::Target(_, methods, _), "methods") => Ok(Value::Methods(methods)),
+                    (Value::Fields(fields), "required") => Ok(Value::Fields(
+                        fields.into_iter().filter(|field| field.default.is_none()).collect(),
+                    )),
+                    (Value::Field(field_value), "name") => Ok(Value::Text(field_value.name)),
+                    (Value::Field(field_value), "type") => Ok(Value::Type(field_value.ty)),
+                    (Value::Field(field_value), "required") => Ok(Value::Bool(field_value.default.is_none())),
+                    (Value::Method(method), "name") => Ok(Value::Text(method.name)),
+                    (Value::Method(method), "result") => Ok(Value::Type(method.result)),
+                    _ => Err(format!("unknown compile-time metadata member '{field}'")),
+                }
             },
             Expr::Binary(a,op,b)=>{
                 let lhs=self.expr(a,ns,vars,depth)?;
@@ -1835,6 +2016,167 @@ impl Engine {
             _=>Err("error[NOVA-PROC005]: unsupported procedural expression (no host I/O, unsafe or native calls)".into()),
         }
     }
+    fn assign_quoted_function(
+        &mut self,
+        root: &str,
+        field: &str,
+        index: Option<&Expr>,
+        value: Value,
+        ns: &str,
+        vars: &mut HashMap<String, Value>,
+        depth: usize,
+    ) -> Result<bool, String> {
+        let key = if let Some(index) = index {
+            Some(match self.expr(index, ns, vars, depth)? {
+                Value::Text(key) => key,
+                _ => return Err("quoted function member indexes must be strings".into()),
+            })
+        } else {
+            None
+        };
+        let Some(Value::Declaration(Item::Function(function))) = vars.get_mut(root) else {
+            return Ok(false);
+        };
+        if let Some(key) = key {
+            match field {
+                "parameters" => {
+                    let ty = value.ty()?;
+                    if let Some(parameter) = function.params.iter_mut().find(|p| p.name == key) {
+                        parameter.ty = ty;
+                    } else {
+                        function.params.push(ast::Param {
+                            name: key,
+                            ty,
+                            default: None,
+                            attributes: vec![],
+                        });
+                    }
+                }
+                "initializer" => {
+                    let Expr::Var(value_name) = (match value {
+                        Value::Text(value_name) => Expr::Var(value_name),
+                        Value::Expression(expression) => expression,
+                        _ => {
+                            return Err(
+                                "quoted initializer values must be identifiers or expressions"
+                                    .into(),
+                            )
+                        }
+                    }) else {
+                        return Err("quoted initializer values must be identifiers".into());
+                    };
+                    if !set_function_initializer(&mut function.body, &key, Expr::Var(value_name)) {
+                        return Err(format!(
+                            "quoted function '{}' has no struct initializer",
+                            function.name
+                        ));
+                    }
+                }
+                _ => return Err(format!("unknown quoted function indexed member '{field}'")),
+            }
+            return Ok(true);
+        }
+        match field {
+            "name" => function.name = value.text()?,
+            "result" => function.result = value.ty()?,
+            _ => return Err(format!("unknown quoted function member '{field}'")),
+        }
+        Ok(true)
+    }
+    fn apply_meta_statement(
+        &mut self,
+        statement: &Stmt,
+        ns: &str,
+        vars: &mut HashMap<String, Value>,
+        depth: usize,
+    ) -> Result<bool, String> {
+        match statement {
+            Stmt::FieldSet {
+                root,
+                field,
+                index,
+                op: None,
+                value,
+            } => {
+                let value = self.expr(value, ns, vars, depth)?;
+                self.assign_quoted_function(root, field, index.as_ref(), value, ns, vars, depth)
+            }
+            Stmt::Expr(Expr::MethodCall(receiver, method, args, _)) => {
+                if method == "append" {
+                    if let Expr::Var(name) = receiver.as_ref() {
+                        if vars.contains_key(name) {
+                            if args.len() != 1 {
+                                return Err("quoted AST append expects one fragment".into());
+                            }
+                            let addition = self.expr(&args[0], ns, vars, depth)?.quoted()?;
+                            let Some(Value::Quoted(fragment)) = vars.get_mut(name) else {
+                                return Ok(false);
+                            };
+                            fragment.extend(addition);
+                            return Ok(true);
+                        }
+                    }
+                }
+                if method == "wrap" {
+                    if let Expr::Field(owner, field) = receiver.as_ref() {
+                        if field == "body" {
+                            if let Expr::Var(name) = owner.as_ref() {
+                                if vars.contains_key(name) {
+                                    if args.len() != 1 {
+                                        return Err(
+                                            "quoted function body.wrap expects one fragment".into(),
+                                        );
+                                    }
+                                    let body = self.expr(&args[0], ns, vars, depth)?.quoted()?;
+                                    let Some(Value::Declaration(Item::Function(function))) =
+                                        vars.get_mut(name)
+                                    else {
+                                        return Ok(false);
+                                    };
+                                    function.body = body;
+                                    return Ok(true);
+                                }
+                            }
+                        }
+                    }
+                }
+                if method == "add" {
+                    if let Expr::Field(owner, field) = receiver.as_ref() {
+                        if field == "members" {
+                            if let Expr::Var(name) = owner.as_ref() {
+                                if let Some(Value::Target(target, _, _)) = vars.get(name).cloned() {
+                                    if args.len() != 1 {
+                                        return Err("target.members.add expects one member".into());
+                                    }
+                                    let member =
+                                        self.expr(&args[0], ns, vars, depth)?.function()?;
+                                    if target.fields.iter().any(|field| field.name == member.name)
+                                        || target
+                                            .methods
+                                            .iter()
+                                            .any(|method| method.name == member.name)
+                                        || self
+                                            .pending_members
+                                            .iter()
+                                            .any(|method| method.name == member.name)
+                                    {
+                                        return Err(format!(
+                                            "generated member '{}' already exists on '{}'",
+                                            member.name, target.name
+                                        ));
+                                    }
+                                    self.pending_members.push(member);
+                                    return Ok(true);
+                                }
+                            }
+                        }
+                    }
+                }
+                Ok(false)
+            }
+            _ => Ok(false),
+        }
+    }
     fn block(
         &mut self,
         stmts: &[Stmt],
@@ -1844,6 +2186,9 @@ impl Engine {
     ) -> Result<Option<Value>, String> {
         for stmt in stmts {
             self.tick()?;
+            if self.apply_meta_statement(stmt, ns, vars, depth)? {
+                continue;
+            }
             match stmt {
                 Stmt::Let { name, init, .. } => {
                     let value = self.expr(init, ns, vars, depth)?;
@@ -1966,6 +2311,7 @@ impl Engine {
         arguments: &[String],
     ) -> Result<Vec<Item>, String> {
         self.steps = 0;
+        self.pending_members.clear();
         debug_assert!(proc.mode != Mode::Expression);
         let methods = self
             .class_methods
@@ -1997,9 +2343,39 @@ impl Engine {
                     target.name
                 )
             })?;
-        let result = output
-            .into_items()
-            .map_err(|e| format!("error[NOVA-PROC006]: in '{key}': {e}"))?;
+        let mut result = match output {
+            Value::Unit => Vec::new(),
+            value => value
+                .into_items()
+                .map_err(|e| format!("error[NOVA-PROC006]: in '{key}': {e}"))?,
+        };
+        if !self.pending_members.is_empty() {
+            let type_arguments = target
+                .generics
+                .iter()
+                .cloned()
+                .map(TypeRef::Named)
+                .collect::<Vec<_>>();
+            let target_type = if type_arguments.is_empty() {
+                TypeRef::Named(target.name.clone())
+            } else {
+                TypeRef::Applied(target.name.clone(), type_arguments)
+            };
+            let mut methods = std::mem::take(&mut self.pending_members);
+            for method in &mut methods {
+                method.attributes.push(ast::Attribute {
+                    name: "__nova_generated_by".into(),
+                    args: vec![key.into()],
+                });
+            }
+            result.push(Item::Impl(ast::Impl {
+                generics: target.generics.clone(),
+                trait_name: None,
+                target: target_type,
+                associated_types: vec![],
+                methods,
+            }));
+        }
         if result.len() > MAX_GENERATED {
             return Err(format!(
                 "error[NOVA-PROC004]: '{key}' generated too many declarations"
@@ -2410,38 +2786,13 @@ impl Engine {
                     attribute.name, target.name
                 ));
             }
-            let bindings =
-                annotation_bindings(&schema, attribute, &processor.function.params[1].name)?;
-            if let Some(implementation) = expand_quoted_type_members(
-                &target,
-                &processor.function,
-                &bindings,
+            generated.extend(self.invoke(
                 &attribute.name,
-            )? {
-                generated.push(Item::Impl(implementation));
-                continue;
-            }
-            let expansion=type_processor_expansion(&processor.function,&processor.function.params[0].name)
-                .ok_or_else(||format!("error[NOVA-PROC016]: type processor '{}' contains a quoted member transformation that is not supported yet",processor.function.name))?;
-            let implementation = match expansion {
-                TypeProcessorExpansion::Noop => None,
-                TypeProcessorExpansion::RequiredConstructor => Some(required_constructor(&target)),
-                TypeProcessorExpansion::Getters => Some(getter_impl(
-                    &target,
-                    &processor.function,
-                    &bindings,
-                    &attribute.name,
-                )?),
-                TypeProcessorExpansion::Setters => Some(setter_impl(
-                    &target,
-                    &processor.function,
-                    &bindings,
-                    &attribute.name,
-                )?),
-            };
-            if let Some(implementation) = implementation {
-                generated.push(Item::Impl(implementation));
-            }
+                &processor,
+                &target,
+                ns,
+                &attribute.args,
+            )?);
         }
         target.attributes = retained;
         Ok((target, generated))
@@ -2473,6 +2824,7 @@ impl Engine {
                                 | "proc_macro"
                                 | "proc_field_validator"
                                 | "processor"
+                                | "meta_proc_intrinsic"
                         )
                     }) => {}
                 Item::Struct(s) if s.attributes.iter().any(|a| a.name == "__nova_annotation") => {}
@@ -2485,6 +2837,10 @@ impl Engine {
                 Item::Struct(source) => {
                     let (processed, mut generated) = self.apply_type_processors(source, ns)?;
                     let (mut s, field_checks) = self.field_checks(&processed, ns)?;
+                    for method in &mut s.methods {
+                        *method = self.apply_function_processors(method, ns)?;
+                        self.walk_stmts(&mut method.body, ns, 0)?;
+                    }
                     if !field_checks.is_empty() {
                         if self
                             .explicit_validators
@@ -2605,16 +2961,22 @@ impl Engine {
     }
 }
 
-fn splice_meta_fragments(statements: &mut Vec<Stmt>, fragments: &HashMap<String, Vec<Stmt>>) {
+fn splice_meta_variables(
+    statements: &mut Vec<Stmt>,
+    vars: &HashMap<String, Value>,
+) -> Result<(), String> {
     let mut output = Vec::new();
     for mut statement in std::mem::take(statements) {
         if let Stmt::Expr(Expr::Call(marker, args)) = &statement {
             if marker == "__nova_meta_splice" {
                 if let [Expr::Var(name)] = args.as_slice() {
-                    if let Some(fragment) = fragments.get(name) {
-                        output.extend(fragment.clone());
-                        continue;
-                    }
+                    let fragment = vars
+                        .get(name)
+                        .cloned()
+                        .ok_or_else(|| format!("unknown quoted AST fragment '{name}'"))?
+                        .quoted()?;
+                    output.extend(fragment);
+                    continue;
                 }
             }
         }
@@ -2624,19 +2986,19 @@ fn splice_meta_fragments(statements: &mut Vec<Stmt>, fragments: &HashMap<String,
                 else_body,
                 ..
             } => {
-                splice_meta_fragments(then_body, fragments);
+                splice_meta_variables(then_body, vars)?;
                 if let Some(body) = else_body {
-                    splice_meta_fragments(body, fragments);
+                    splice_meta_variables(body, vars)?;
                 }
             }
             Stmt::While { body, .. }
             | Stmt::Loop(body)
             | Stmt::Unsafe(body)
             | Stmt::For { body, .. }
-            | Stmt::ForEach { body, .. } => splice_meta_fragments(body, fragments),
+            | Stmt::ForEach { body, .. } => splice_meta_variables(body, vars)?,
             Stmt::Match { arms, .. } => {
                 for arm in arms {
-                    splice_meta_fragments(&mut arm.body, fragments);
+                    splice_meta_variables(&mut arm.body, vars)?;
                 }
             }
             _ => {}
@@ -2644,559 +3006,100 @@ fn splice_meta_fragments(statements: &mut Vec<Stmt>, fragments: &HashMap<String,
         output.push(statement);
     }
     *statements = output;
-}
-
-fn quoted_block(expression: &Expr) -> Option<Vec<Stmt>> {
-    match expression {
-        Expr::Call(marker, args) if marker == "__nova_meta_quote" => match args.as_slice() {
-            [Expr::Block(body)] => Some(body.clone()),
-            _ => None,
-        },
-        _ => None,
-    }
-}
-
-fn append_meta_fragment(
-    body: &[Stmt],
-    field: Option<&ast::Field>,
-    fragments: &mut HashMap<String, Vec<Stmt>>,
-    base_bindings: &HashMap<String, String>,
-) -> Result<(), String> {
-    for statement in body {
-        if let Stmt::Expr(Expr::MethodCall(receiver, method, args, _)) = statement {
-            if method == "append" {
-                if let (Expr::Var(name), [quoted]) = (receiver.as_ref(), args.as_slice()) {
-                    if let Some(mut addition) = quoted_block(quoted) {
-                        let mut bindings = base_bindings.clone();
-                        if let Some(field) = field {
-                            bindings.insert("field.name".into(), field.name.clone());
-                        }
-                        interpolate_stmts(&mut addition, &bindings, &[])?;
-                        if let Some(field) = field {
-                            replace_meta_field_stmts(&mut addition, "field", &field.name);
-                        }
-                        fragments.entry(name.clone()).or_default().extend(addition);
-                    }
-                }
-            }
-        }
-    }
     Ok(())
 }
 
-/// Execute the general quote/append/splice subset used by type processors.
-/// It is intentionally annotation-agnostic: no Debug/getter/constructor names
-/// are inspected here.
-fn expand_quoted_type_members(
-    target: &ast::Struct,
-    processor: &Function,
-    annotation_bindings: &HashMap<String, String>,
-    generated_by: &str,
-) -> Result<Option<ast::Impl>, String> {
-    let mut bindings = annotation_bindings.clone();
-    bindings.insert("target.name".into(), target.name.clone());
-    let mut fragments = HashMap::<String, Vec<Stmt>>::new();
-    let mut methods = Vec::new();
-    for statement in &processor.body {
+fn set_function_initializer(statements: &mut [Stmt], field: &str, value: Expr) -> bool {
+    for statement in statements {
         match statement {
-            Stmt::Let { name, init, .. } => {
-                if let Some(mut body) = quoted_block(init) {
-                    interpolate_stmts(&mut body, &bindings, &[])?;
-                    fragments.insert(name.clone(), body);
+            Stmt::Return(Some(Expr::StructInit(_, fields)))
+            | Stmt::Return(Some(Expr::GenericStructInit(_, _, fields))) => {
+                if fields.iter().any(|(name, _)| name == field) {
+                    return false;
                 }
+                fields.push((field.into(), value));
+                return true;
             }
-            Stmt::ForEach { iterable, body, .. }
-                if matches!(iterable,
-                Expr::Field(owner,name) if name=="fields" && matches!(owner.as_ref(),Expr::Var(_))) =>
-            {
-                for field in &target.fields {
-                    append_meta_fragment(body, Some(field), &mut fragments, &bindings)?;
+            Stmt::If {
+                then_body,
+                else_body,
+                ..
+            } => {
+                if set_function_initializer(then_body, field, value.clone()) {
+                    return true;
                 }
-            }
-            Stmt::Expr(Expr::MethodCall(receiver, method, args, _)) if method == "append" => {
-                if let (Expr::Var(name), [quoted]) = (receiver.as_ref(), args.as_slice()) {
-                    if let Some(mut addition) = quoted_block(quoted) {
-                        interpolate_stmts(&mut addition, &bindings, &[])?;
-                        fragments.entry(name.clone()).or_default().extend(addition);
+                if let Some(body) = else_body {
+                    if set_function_initializer(body, field, value.clone()) {
+                        return true;
                     }
                 }
             }
-            Stmt::Expr(Expr::MethodCall(receiver, method, args, _))
-                if method == "add"
-                    && matches!(receiver.as_ref(),Expr::Field(_,name) if name=="members") =>
-            {
-                let [Expr::Call(marker, quoted)] = args.as_slice() else {
-                    continue;
-                };
-                if marker != "__nova_meta_quote_function" {
-                    continue;
+            Stmt::While { body, .. }
+            | Stmt::Loop(body)
+            | Stmt::Unsafe(body)
+            | Stmt::For { body, .. }
+            | Stmt::ForEach { body, .. } => {
+                if set_function_initializer(body, field, value.clone()) {
+                    return true;
                 }
-                let [Expr::Str(name), Expr::Lambda {
-                    params,
-                    result,
-                    body,
-                }] = quoted.as_slice()
-                else {
-                    continue;
-                };
-                let mut body = body.clone();
-                splice_meta_fragments(&mut body, &fragments);
-                interpolate_stmts(&mut body, &bindings, &[])?;
-                methods.push(Function {
-                    mode: ast::FunctionMode::Normal,
-                    name: name.trim_matches('"').into(),
-                    generics: vec![],
-                    concept_bounds: vec![],
-                    params: params.clone(),
-                    variadic: false,
-                    result: result.clone(),
-                    body,
-                    is_virtual: false,
-                    is_override: false,
-                    attributes: vec![ast::Attribute {
-                        name: "__nova_generated_by".into(),
-                        args: vec![generated_by.into()],
-                    }],
-                });
             }
             _ => {}
         }
     }
-    if methods.is_empty() {
-        return Ok(None);
-    }
-    let type_arguments = target
-        .generics
-        .iter()
-        .cloned()
-        .map(TypeRef::Named)
-        .collect::<Vec<_>>();
-    let ty = if type_arguments.is_empty() {
-        TypeRef::Named(target.name.clone())
-    } else {
-        TypeRef::Applied(target.name.clone(), type_arguments)
-    };
-    Ok(Some(ast::Impl {
-        generics: target.generics.clone(),
-        trait_name: None,
-        target: ty,
-        associated_types: vec![],
-        methods,
-    }))
+    false
 }
 
-#[derive(Clone, Copy)]
-enum TypeProcessorExpansion {
-    Noop,
-    RequiredConstructor,
-    Getters,
-    Setters,
+/// Rewriter used by the metadata quote expansion. It intentionally delegates
+/// recursion to the compiler-owned AST walker, so a new AST branch cannot be
+/// silently skipped by procedural code.
+struct MetaFieldRewriter<'a> {
+    loop_name: &'a str,
+    field_name: &'a str,
 }
 
-fn type_processor_expansion(processor: &Function, target: &str) -> Option<TypeProcessorExpansion> {
-    fn quoted_template(statement: &Stmt) -> Option<(&str, &str)> {
-        match statement {
-            Stmt::Let {
-                name,
-                init: Expr::Call(marker, args),
-                ..
-            } if (marker == "__nova_meta_quote" && matches!(args.as_slice(), [Expr::Block(_)]))
-                || (marker == "__nova_meta_quote_function"
-                    && matches!(args.as_slice(), [Expr::Str(_), Expr::Lambda { .. }])) =>
+impl ast::AstMutator for MetaFieldRewriter<'_> {
+    fn visit_stmt(&mut self, statement: &mut Stmt) {
+        if let Stmt::FieldSet { root, field, .. } = statement {
+            if root == "__nova_invalid_assignment_target__"
+                && (field == "assignment target must be a local or local.field"
+                    || field == "indexed assignment must target a local member")
             {
-                Some((
-                    name.as_str(),
-                    match args.first() {
-                        Some(Expr::Str(name)) => name.trim_matches('"'),
-                        _ => "",
-                    },
-                ))
+                *root = "self".into();
+                *field = self.field_name.into();
             }
-            Stmt::ForEach { body, .. } => body.iter().find_map(quoted_template),
-            _ => None,
         }
+        ast::walk_stmt(self, statement);
     }
-    let Some((template, template_name)) = processor.body.iter().find_map(quoted_template) else {
-        return Some(TypeProcessorExpansion::Noop);
-    };
-    let iterates_required=processor.body.iter().any(|statement|match statement {
-        Stmt::ForEach{iterable,..}=>matches!(iterable,
-            Expr::Field(fields,required) if required=="required" && matches!(fields.as_ref(),
-                Expr::Field(owner,name) if name=="fields" && matches!(owner.as_ref(),Expr::Var(name) if name==target))),
-        _=>false,
-    });
-    let adds_template_at_top=processor.body.iter().any(|statement|match statement {
-        Stmt::Expr(Expr::MethodCall(receiver,method,args,_)) if method=="add"=>
-            matches!(receiver.as_ref(),Expr::Field(owner,name) if name=="members" && matches!(owner.as_ref(),Expr::Var(name) if name==target)) &&
-            matches!(args.as_slice(),[Expr::Var(name)] if name==template),
-        _=>false,
-    });
-    if iterates_required && adds_template_at_top {
-        return Some(TypeProcessorExpansion::RequiredConstructor);
-    }
-    let adds_template_in_field_loop=processor.body.iter().any(|statement|match statement {
-        Stmt::ForEach{iterable,body,..} if matches!(iterable,
-            Expr::Field(owner,name) if name=="fields" && matches!(owner.as_ref(),Expr::Var(name) if name==target))=>
-            body.iter().any(|nested|matches!(nested,
-                Stmt::Expr(Expr::MethodCall(receiver,method,args,_)) if method=="add" &&
-                matches!(receiver.as_ref(),Expr::Field(owner,name) if name=="members" && matches!(owner.as_ref(),Expr::Var(name) if name==target)) &&
-                matches!(args.as_slice(),[Expr::Var(name)] if name==template))),
-        _=>false,
-    });
-    if !adds_template_in_field_loop {
-        return None;
-    }
-    match template_name {
-        "get" => Some(TypeProcessorExpansion::Getters),
-        "set" => Some(TypeProcessorExpansion::Setters),
-        _ => None,
-    }
-}
 
-fn getter_template_body(processor: &Function) -> Option<Vec<Stmt>> {
-    fn visit(statements: &[Stmt]) -> Option<Vec<Stmt>> {
-        for statement in statements {
-            if let Stmt::Expr(Expr::MethodCall(receiver, method, args, _)) = statement {
-                if method == "wrap"
-                    && matches!(receiver.as_ref(),Expr::Field(_,name) if name=="body")
-                {
-                    if let [Expr::Call(marker, quoted)] = args.as_slice() {
-                        if marker == "__nova_meta_quote" {
-                            if let [Expr::Block(body)] = quoted.as_slice() {
-                                return Some(body.clone());
-                            }
-                        }
-                    }
-                }
-            }
-            if let Stmt::ForEach { body, .. } | Stmt::Loop(body) = statement {
-                if let Some(found) = visit(body) {
-                    return Some(found);
-                }
-            }
+    fn visit_expr(&mut self, expression: &mut Expr) {
+        if matches!(expression, Expr::Index(owner, index)
+            if matches!(owner.as_ref(), Expr::Var(name) if name == "self")
+                && matches!(index.as_ref(), Expr::Field(base, name)
+                    if name == "name"
+                        && matches!(base.as_ref(), Expr::Var(name) if name == self.loop_name)))
+        {
+            *expression = Expr::Field(Box::new(Expr::Var("self".into())), self.field_name.into());
+            return;
         }
-        None
+        ast::walk_expr(self, expression);
     }
-    visit(&processor.body)
-}
-
-fn member_name_template(processor: &Function) -> Option<String> {
-    fn visit(statements: &[Stmt]) -> Option<String> {
-        for statement in statements {
-            if let Stmt::FieldSet { field, value, .. } = statement {
-                if field == "name" {
-                    match value {
-                        Expr::MacroCall(name, args) if name == "format" => {
-                            if let Some(Expr::Str(text)) = args.first() {
-                                return Some(text.trim_matches('"').into());
-                            }
-                        }
-                        Expr::Str(text) => return Some(text.trim_matches('"').into()),
-                        _ => {}
-                    }
-                }
-            }
-            if let Stmt::ForEach { body, .. } | Stmt::Loop(body) = statement {
-                if let Some(found) = visit(body) {
-                    return Some(found);
-                }
-            }
-        }
-        None
-    }
-    visit(&processor.body)
 }
 
 fn replace_meta_field_expr(expression: &mut Expr, loop_name: &str, field_name: &str) {
-    if matches!(expression,Expr::Index(owner,index)
-        if matches!(owner.as_ref(),Expr::Var(name) if name=="self") &&
-           matches!(index.as_ref(),Expr::Field(base,name) if name=="name" && matches!(base.as_ref(),Expr::Var(name) if name==loop_name)))
-    {
-        *expression = Expr::Field(Box::new(Expr::Var("self".into())), field_name.into());
-        return;
-    }
-    match expression {
-        Expr::Unary(_, value)
-        | Expr::Deref(value)
-        | Expr::Yield(value)
-        | Expr::Await(value)
-        | Expr::Spread(value)
-        | Expr::Cast(value, _) => replace_meta_field_expr(value, loop_name, field_name),
-        Expr::AddressOf { value, .. } => replace_meta_field_expr(value, loop_name, field_name),
-        Expr::Binary(left, _, right) | Expr::Index(left, right) => {
-            replace_meta_field_expr(left, loop_name, field_name);
-            replace_meta_field_expr(right, loop_name, field_name);
-        }
-        Expr::Slice { value, start, end } => {
-            replace_meta_field_expr(value, loop_name, field_name);
-            replace_meta_field_expr(start, loop_name, field_name);
-            replace_meta_field_expr(end, loop_name, field_name);
-        }
-        Expr::Call(_, args)
-        | Expr::MacroCall(_, args)
-        | Expr::GenericCall(_, _, args)
-        | Expr::Array(args) => {
-            for arg in args {
-                replace_meta_field_expr(arg, loop_name, field_name);
-            }
-        }
-        Expr::CallIndirect(receiver, args) | Expr::MethodCall(receiver, _, args, _) => {
-            replace_meta_field_expr(receiver, loop_name, field_name);
-            for arg in args {
-                replace_meta_field_expr(arg, loop_name, field_name);
-            }
-        }
-        Expr::StructInit(_, fields) | Expr::GenericStructInit(_, _, fields) => {
-            for (_, value) in fields {
-                replace_meta_field_expr(value, loop_name, field_name);
-            }
-        }
-        Expr::Field(receiver, _) => replace_meta_field_expr(receiver, loop_name, field_name),
-        Expr::Block(body) | Expr::Lambda { body, .. } => {
-            replace_meta_field_stmts(body, loop_name, field_name)
-        }
-        _ => {}
-    }
+    let mut rewriter = MetaFieldRewriter {
+        loop_name,
+        field_name,
+    };
+    rewriter.visit_expr(expression);
 }
 
 fn replace_meta_field_stmts(statements: &mut [Stmt], loop_name: &str, field_name: &str) {
+    let mut rewriter = MetaFieldRewriter {
+        loop_name,
+        field_name,
+    };
     for statement in statements {
-        if let Stmt::FieldSet { root, field, .. } = statement {
-            if root == "__nova_invalid_assignment_target__"
-                && field == "assignment target must be a local or local.field"
-            {
-                *root = "self".into();
-                *field = field_name.into();
-            }
-        }
-        match statement {
-            Stmt::Let { init, defer, .. } => {
-                replace_meta_field_expr(init, loop_name, field_name);
-                if let Some(value) = defer {
-                    replace_meta_field_expr(value, loop_name, field_name);
-                }
-            }
-            Stmt::Expr(value) | Stmt::Tail(value) | Stmt::Defer(value) => {
-                replace_meta_field_expr(value, loop_name, field_name)
-            }
-            Stmt::Return(Some(value)) => replace_meta_field_expr(value, loop_name, field_name),
-            Stmt::Set { value, .. }
-            | Stmt::DerefSet { value, .. }
-            | Stmt::FieldSet { value, .. }
-            | Stmt::CompoundSet { value, .. } => {
-                replace_meta_field_expr(value, loop_name, field_name)
-            }
-            Stmt::If {
-                condition,
-                then_body,
-                else_body,
-            } => {
-                replace_meta_field_expr(condition, loop_name, field_name);
-                replace_meta_field_stmts(then_body, loop_name, field_name);
-                if let Some(body) = else_body {
-                    replace_meta_field_stmts(body, loop_name, field_name);
-                }
-            }
-            Stmt::While { condition, body } => {
-                replace_meta_field_expr(condition, loop_name, field_name);
-                replace_meta_field_stmts(body, loop_name, field_name);
-            }
-            Stmt::Loop(body) | Stmt::Unsafe(body) => {
-                replace_meta_field_stmts(body, loop_name, field_name)
-            }
-            _ => {}
-        }
-    }
-}
-
-fn getter_impl(
-    target: &ast::Struct,
-    processor: &Function,
-    annotation_bindings: &HashMap<String, String>,
-    generated_by: &str,
-) -> Result<ast::Impl, String> {
-    let type_arguments = target
-        .generics
-        .iter()
-        .cloned()
-        .map(TypeRef::Named)
-        .collect::<Vec<_>>();
-    let ty = if type_arguments.is_empty() {
-        TypeRef::Named(target.name.clone())
-    } else {
-        TypeRef::Applied(target.name.clone(), type_arguments)
-    };
-    let template = getter_template_body(processor)
-        .ok_or_else(|| "getter template must call getter.body.wrap(quote { ... })".to_string())?;
-    let name_template =
-        member_name_template(processor).unwrap_or_else(|| "get_${field.name}".into());
-    let mut methods = Vec::new();
-    for field in &target.fields {
-        let mut body = template.clone();
-        let mut bindings = annotation_bindings.clone();
-        bindings.insert("field.name".into(), field.name.clone());
-        interpolate_stmts(&mut body, &bindings, &[])?;
-        replace_meta_field_stmts(&mut body, "field", &field.name);
-        let name = interpolate_text(&name_template, &bindings)?;
-        methods.push(Function {
-            mode: ast::FunctionMode::Normal,
-            name,
-            generics: vec![],
-            concept_bounds: vec![],
-            params: vec![ast::Param {
-                name: "self".into(),
-                ty: ty.clone(),
-                default: None,
-                attributes: vec![],
-            }],
-            variadic: false,
-            result: field.ty.clone(),
-            body,
-            is_virtual: false,
-            is_override: false,
-            attributes: vec![ast::Attribute {
-                name: "__nova_generated_by".into(),
-                args: vec![generated_by.into()],
-            }],
-        });
-    }
-    Ok(ast::Impl {
-        generics: target.generics.clone(),
-        trait_name: None,
-        target: ty,
-        associated_types: vec![],
-        methods,
-    })
-}
-
-fn setter_impl(
-    target: &ast::Struct,
-    processor: &Function,
-    annotation_bindings: &HashMap<String, String>,
-    generated_by: &str,
-) -> Result<ast::Impl, String> {
-    let type_arguments = target
-        .generics
-        .iter()
-        .cloned()
-        .map(TypeRef::Named)
-        .collect::<Vec<_>>();
-    let ty = if type_arguments.is_empty() {
-        TypeRef::Named(target.name.clone())
-    } else {
-        TypeRef::Applied(target.name.clone(), type_arguments)
-    };
-    let template = getter_template_body(processor)
-        .ok_or_else(|| "setter template must call setter.body.wrap(quote { ... })".to_string())?;
-    let name_template =
-        member_name_template(processor).unwrap_or_else(|| "set_${field.name}".into());
-    let mut methods = Vec::new();
-    for field in &target.fields {
-        let mut body = template.clone();
-        let mut bindings = annotation_bindings.clone();
-        bindings.insert("field.name".into(), field.name.clone());
-        interpolate_stmts(&mut body, &bindings, &[])?;
-        replace_meta_field_stmts(&mut body, "field", &field.name);
-        let name = interpolate_text(&name_template, &bindings)?;
-        methods.push(Function {
-            mode: ast::FunctionMode::Normal,
-            name,
-            generics: vec![],
-            concept_bounds: vec![],
-            params: vec![
-                ast::Param {
-                    name: "self".into(),
-                    ty: TypeRef::Reference {
-                        mutable: true,
-                        inner: Box::new(ty.clone()),
-                    },
-                    default: None,
-                    attributes: vec![],
-                },
-                ast::Param {
-                    name: "value".into(),
-                    ty: field.ty.clone(),
-                    default: None,
-                    attributes: vec![],
-                },
-            ],
-            variadic: false,
-            result: TypeRef::Named("()".into()),
-            body,
-            is_virtual: false,
-            is_override: false,
-            attributes: vec![ast::Attribute {
-                name: "__nova_generated_by".into(),
-                args: vec![generated_by.into()],
-            }],
-        });
-    }
-    Ok(ast::Impl {
-        generics: target.generics.clone(),
-        trait_name: None,
-        target: ty,
-        associated_types: vec![],
-        methods,
-    })
-}
-
-fn required_constructor(target: &ast::Struct) -> ast::Impl {
-    let required = target
-        .fields
-        .iter()
-        .filter(|field| field.default.is_none())
-        .collect::<Vec<_>>();
-    let params = required
-        .iter()
-        .map(|field| ast::Param {
-            name: field.name.clone(),
-            ty: field.ty.clone(),
-            default: None,
-            attributes: vec![],
-        })
-        .collect();
-    let fields = required
-        .iter()
-        .map(|field| (field.name.clone(), Expr::Var(field.name.clone())))
-        .collect();
-    let type_arguments = target
-        .generics
-        .iter()
-        .cloned()
-        .map(TypeRef::Named)
-        .collect::<Vec<_>>();
-    let ty = if type_arguments.is_empty() {
-        TypeRef::Named(target.name.clone())
-    } else {
-        TypeRef::Applied(target.name.clone(), type_arguments.clone())
-    };
-    let init = if type_arguments.is_empty() {
-        Expr::StructInit(target.name.clone(), fields)
-    } else {
-        Expr::GenericStructInit(target.name.clone(), type_arguments, fields)
-    };
-    let constructor = Function {
-        mode: ast::FunctionMode::Normal,
-        name: "new".into(),
-        generics: vec![],
-        concept_bounds: vec![],
-        params,
-        variadic: false,
-        result: ty.clone(),
-        body: vec![Stmt::Return(Some(init))],
-        is_virtual: false,
-        is_override: false,
-        attributes: vec![ast::Attribute {
-            name: "static".into(),
-            args: vec![],
-        }],
-    };
-    ast::Impl {
-        generics: target.generics.clone(),
-        trait_name: None,
-        target: ty,
-        associated_types: vec![],
-        methods: vec![constructor],
+        rewriter.visit_stmt(statement);
     }
 }
 
@@ -3483,6 +3386,12 @@ fn collect_class_methods(
                         .extend(block.methods.iter().cloned());
                 }
             }
+            Item::Struct(class) if class.is_class => {
+                found
+                    .entry(qualified(ns, &class.name))
+                    .or_default()
+                    .extend(class.methods.iter().cloned());
+            }
             _ => {}
         }
     }
@@ -3522,6 +3431,11 @@ fn collect_validation_methods(items: &[Item], ns: &str, found: &mut HashSet<Stri
                 if let TypeRef::Named(name) | TypeRef::Applied(name, _) = &block.target {
                     found.insert(qualified(ns, name));
                 }
+            }
+            Item::Struct(class)
+                if class.is_class && class.methods.iter().any(|m| m.name == "validate") =>
+            {
+                found.insert(qualified(ns, &class.name));
             }
             _ => {}
         }

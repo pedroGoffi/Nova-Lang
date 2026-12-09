@@ -2,7 +2,7 @@ use std::collections::vec::Vec;
 use std::core::option::Option;
 use std::core::types::Size;
 
-pub struct ArenaId<T> { pub index: Size }
+pub class ArenaId<T> { pub index: Size }
 
 pub class Arena<T> { values: Vec<T> }
 impl<T> Arena<T> {

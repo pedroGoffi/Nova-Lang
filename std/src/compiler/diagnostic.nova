@@ -3,7 +3,7 @@ use std::compiler::source::Span;
 use std::text::string::String;
 
 pub enum DiagnosticLevel { Note, Warning, Error }
-pub struct DiagnosticLabel { pub span: Span, pub message: String, pub primary: bool }
+pub class DiagnosticLabel { pub span: Span, pub message: String, pub primary: bool }
 pub class Diagnostic {
     pub level: DiagnosticLevel,
     pub code: String,

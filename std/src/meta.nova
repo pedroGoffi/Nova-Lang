@@ -1,0 +1,33 @@
+// Compatibility facade for the original std::meta spelling.
+//
+// New code should prefer std::introspection::meta. The compiler accepts this
+// module as a stable package-level name so generators written before the OOP
+// standard-library layout continue to parse while the typed API is migrated.
+pub typedef Type = std::introspection::meta::Type;
+pub typedef Field = std::introspection::meta::Field;
+pub typedef Function = std::introspection::meta::Function;
+pub typedef MetaProgram = std::introspection::meta::MetaProgram;
+pub typedef MetaTypes = std::introspection::meta::MetaTypes;
+pub typedef MetaArgs = std::introspection::meta::MetaArgs;
+pub typedef MetaTypeRef = std::introspection::meta::MetaTypeRef;
+pub typedef MetaExpr = std::introspection::meta::MetaExpr;
+pub typedef MetaDecl = std::introspection::meta::MetaDecl;
+pub typedef MetaDecls = std::introspection::meta::MetaDecls;
+
+// The marker names remain documented here because old generators use them
+// directly. The implementation lives in std::introspection::meta and is
+// selected by the compiler's typed meta interpreter, never emitted at runtime.
+// Legacy JSON generators use proc_derive(JsonDecode), proc_derive(JsonEncode)
+// and generic_call2; those spellings are intentionally retained as source
+// compatibility vocabulary.
+
+#[comptime] #[meta_proc_intrinsic(method_is_http_handler)]
+pub fn method_is_http_handler(value: Function) -> bool { return false; }
+#[comptime] #[meta_proc_intrinsic(path_expr)]
+pub fn path_expr(value: str) -> MetaExpr { return 0; }
+#[comptime] #[meta_proc_intrinsic(method_call2)]
+pub fn method_call2(value: MetaExpr, name: str, first: MetaExpr, second: MetaExpr) -> MetaExpr { return 0; }
+#[comptime] #[meta_proc_intrinsic(call4)]
+pub fn call4(name: str, first: MetaExpr, second: MetaExpr, third: MetaExpr, fourth: MetaExpr) -> MetaExpr { return 0; }
+#[comptime] #[meta_proc_intrinsic(bool_arg)]
+pub fn bool_arg(value: MetaArgs, key: str) -> bool { return false; }

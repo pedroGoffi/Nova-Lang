@@ -3,8 +3,8 @@ use std::core::types::Size;
 
 pub concept Awaitable<T> = has_method<T,await_result>;
 
-pub struct Task<T> { handle: Handle, marker: [T; 0] }
-pub struct Future<T> { handle: Handle, marker: [T; 0] }
+pub class Task<T> { handle: Handle, marker: [T; 0] }
+pub class Future<T> { handle: Handle, marker: [T; 0] }
 
 pub fn manage(handle: Handle) -> Task<i64> {
     return new Task<i64> { handle: handle, marker: [] };
@@ -27,6 +27,12 @@ pub fn delay(milliseconds: Size) -> Task<i64> {
         handle: std::abi::native::task::native_sleep_ms(milliseconds),
         marker: []
     };
+}
+
+// Raw handle form for an async function body that uses the `await` keyword
+// directly. The typed Task wrapper is still the preferred application API.
+pub fn delay_handle(milliseconds: Size) -> Handle {
+    return std::abi::native::task::native_sleep_ms(milliseconds);
 }
 
 pub fn start(handle: Handle) -> Task<i64> {
@@ -74,7 +80,7 @@ impl<T> Future<T> {
     }
 }
 
-pub struct Scheduler { active: bool }
+pub class Scheduler { active: bool }
 
 pub fn new_scheduler() -> Scheduler {
     return new Scheduler { active: true };

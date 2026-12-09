@@ -1,0 +1,133 @@
+use std::core::types::Size;
+use std::error::error::Error;
+use std::error::result::Result;
+use std::text::format::append;
+use std::text::string::String;
+
+pub use std::database::postgres::Pool;
+pub use std::database::postgres::Params;
+pub use std::database::postgres::ResultSet;
+pub use std::database::postgres::Row;
+
+// Free constructors keep the package facade ergonomic even while the
+// compiler's re-exported static-method lookup is still conservative.
+pub fn connect(dsn: str, size: i32) -> Result<Pool,Error> {
+    return std::database::postgres::Pool::connect(dsn, size);
+}
+
+pub fn new_params() -> Params { return std::database::postgres::Params::new(); }
+
+// Query is a deliberately small, allocation-conscious builder. Identifiers
+// are checked before they enter SQL; values always become $N parameters.
+pub class Query {
+    sql_text: String,
+    parameters: Params
+}
+
+impl Query {
+    pub static fn select(table: str) -> Result<Self,Error> {
+        if !std::database::postgres::valid_identifier(table) {
+            return Err(Error::new(-1, "invalid PostgreSQL table identifier"));
+        }
+        let mut sql = String::from("SELECT * FROM ");
+        append(&mut sql, table);
+        return Ok(new Query { sql_text: sql, parameters: Params::new() });
+    }
+
+    pub fn where_integer(self: &mut Query, column: str, value: i64) -> Result<(),Error> {
+        if !std::database::postgres::valid_identifier(column) {
+            return Err(Error::new(-1, "invalid PostgreSQL column identifier"));
+        }
+        let separator = if self.parameters.count() == 0 { " WHERE " } else { " AND " };
+        append(&mut self.sql_text, separator);
+        append(&mut self.sql_text, column);
+        let placeholder = format!(" = ${}", self.parameters.count() + 1);
+        append(&mut self.sql_text, placeholder.as_str());
+        return self.parameters.integer(value);
+    }
+
+    pub fn where_text(self: &mut Query, column: str, value: str) -> Result<(),Error> {
+        if !std::database::postgres::valid_identifier(column) {
+            return Err(Error::new(-1, "invalid PostgreSQL column identifier"));
+        }
+        let separator = if self.parameters.count() == 0 { " WHERE " } else { " AND " };
+        append(&mut self.sql_text, separator);
+        append(&mut self.sql_text, column);
+        let placeholder = format!(" = ${}", self.parameters.count() + 1);
+        append(&mut self.sql_text, placeholder.as_str());
+        return self.parameters.text(value);
+    }
+
+    pub fn limit(self: &mut Query, count: i64) -> Result<(),Error> {
+        if count < 0 { return Err(Error::new(-1, "PostgreSQL LIMIT cannot be negative")); }
+        let clause = format!(" LIMIT {}", count);
+        append(&mut self.sql_text, clause.as_str());
+        return Ok(());
+    }
+
+    pub fn offset(self: &mut Query, count: i64) -> Result<(),Error> {
+        if count < 0 { return Err(Error::new(-1, "PostgreSQL OFFSET cannot be negative")); }
+        let clause = format!(" OFFSET {}", count);
+        append(&mut self.sql_text, clause.as_str());
+        return Ok(());
+    }
+
+    pub fn order_by(self: &mut Query, column: str, descending: bool) -> Result<(),Error> {
+        if !std::database::postgres::valid_identifier(column) {
+            return Err(Error::new(-1, "invalid PostgreSQL order identifier"));
+        }
+        append(&mut self.sql_text, " ORDER BY ");
+        append(&mut self.sql_text, column);
+        if descending { append(&mut self.sql_text, " DESC"); }
+        else { append(&mut self.sql_text, " ASC"); }
+        return Ok(());
+    }
+
+    pub fn sql(self: &Query) -> str { return self.sql_text.as_str(); }
+    pub fn params(self: &Query) -> &Params { return &self.parameters; }
+
+    pub fn fetch(self: &Query, pool: &Pool) -> Result<ResultSet,Error> {
+        return pool.query(self.sql(), self.params());
+    }
+}
+
+// A statically typed repository boundary. `T` is intentionally retained as a
+// zero-sized marker so an application can keep model-specific repositories
+// without a reflection-driven hot path.
+pub class Repository<T> {
+    pool: Pool,
+    table_name: str,
+    marker: [T; 0]
+}
+
+impl<T> Repository<T> {
+    pub static fn open(pool: Pool, table: str) -> Result<Self,Error> {
+        if !std::database::postgres::valid_identifier(table) {
+            return Err(Error::new(-1, "invalid PostgreSQL table identifier"));
+        }
+        return Ok(new Repository<T> { pool: pool, table_name: table, marker: [] });
+    }
+
+    pub fn find_by_integer(self: &Repository<T>, column: str, value: i64) -> Result<ResultSet,Error> {
+        let mut query = Query::select(self.table_name)?;
+        query.where_integer(column, value)?;
+        return query.fetch(&self.pool);
+    }
+
+    pub fn find_all(self: &Repository<T>) -> Result<ResultSet,Error> {
+        let query = Query::select(self.table_name)?;
+        return query.fetch(&self.pool);
+    }
+
+    pub fn find_by_text(self: &Repository<T>, column: str, value: str) -> Result<ResultSet,Error> {
+        let mut query = Query::select(self.table_name)?;
+        query.where_text(column, value)?;
+        return query.fetch(&self.pool);
+    }
+
+    pub fn execute(self: &Repository<T>, sql: str, params: &Params) -> Result<i64,Error> {
+        return self.pool.execute(sql, params);
+    }
+
+    pub fn size(self: &Repository<T>) -> i32 { return self.pool.size(); }
+}

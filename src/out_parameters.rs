@@ -889,11 +889,13 @@ impl Rewriter<'_> {
                 Stmt::FieldSet {
                     root,
                     field,
+                    index,
                     op,
                     value,
                 } => Stmt::FieldSet {
                     root,
                     field,
+                    index,
                     op,
                     value: self.expr(value, &mut prefix)?,
                 },
@@ -1059,6 +1061,11 @@ fn process_items(items: &mut [Item], ns: &str, registry: &Registry) -> Result<()
     for item in items {
         match item {
             Item::Function(f) => process_function(f, ns, registry)?,
+            Item::Struct(structure) => {
+                for method in &mut structure.methods {
+                    process_function(method, ns, registry)?;
+                }
+            }
             Item::Impl(block) => {
                 for f in &mut block.methods {
                     process_function(f, ns, registry)?;

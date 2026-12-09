@@ -88,12 +88,12 @@ impl Panel {
     }
 
     fn move_to(self: &mut Panel, x: i32, y: i32) -> () {
-        self.bounds = sdl2::rect(x, y, self.bounds.width, self.bounds.height);
+        self.bounds.move_to(x, y);
         return;
     }
 
     fn resize(self: &mut Panel, width: i32, height: i32) -> () {
-        self.bounds = sdl2::rect(self.bounds.x, self.bounds.y, width, height);
+        self.bounds.resize(width, height);
         return;
     }
 

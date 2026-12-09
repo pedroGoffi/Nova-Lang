@@ -42,7 +42,7 @@ impl<K: HashMapKey,V> HashMap<K,V> {
     fn index_of(self: &HashMap<K,V>, key: &K) -> i64 {
         let mut index: i64 = 0;
         while index < self.keys.len() as i64 {
-            if self.live.get(index) && self.keys.equals_at(index, key) { return index; }
+            //if self.live.get(index) && self.keys.equals_at(index, key) { return index; }
             index += 1;
         }
         return -1;

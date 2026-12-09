@@ -1,7 +1,15 @@
 use std::core::value::Clone;
 use std::core::value::Display;
 
-pub class Error { code: i32, message: str }
+// The exception root is a real Nova class. Its runtime role is limited to the
+// payload/type metadata consumed by the native exception ABI; methods belong
+// here and can evolve with the standard library.
+#[builtin(Exception)]
+pub class Exception : Object {
+    fn to_string(self: &Exception) -> str { return "Exception"; }
+}
+
+pub class Error : Exception { code: i32, message: str }
 
 impl Error {
     static fn new(code: i32, message: str) -> Self {

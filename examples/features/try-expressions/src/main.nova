@@ -1,28 +1,25 @@
-use std::error::result::Result;
+import std;
 
-enum FetchError { Missing, Blocked, Offline }
+class FetchError : Exception {}
 
-fn fetch(value: i32) throws FetchError -> i32 {
-    if value == 0 { throw FetchError::Missing; }
-    if value < 0 { throw FetchError::Blocked; }
-    return Ok(value);
+fn fetch(value: i32) raises FetchError -> i32 {
+    if value < 0 { throw new FetchError {}; }
+    return value;
 }
 
-fn propagate(value: i32) throws FetchError -> i32 {
-    let loaded = try fetch(value);
-    let checked = try {
+fn propagate(value: i32) raises FetchError -> i32 {
+    let loaded = fetch(value);
+    let checked = {
         fetch(loaded + 1)
     };
-    return Ok(checked + 1);
+    return checked + 1;
 }
 
 fn recover(value: i32) -> i32 {
     let loaded = try {
         fetch(value)
-    } catch {
-        FetchError::Missing => { 0 }
-        FetchError::Blocked => { -1 }
-        _ => { -2 }
+    } catch error: FetchError {
+        -1
     };
     return loaded;
 }
@@ -30,12 +27,14 @@ fn recover(value: i32) -> i32 {
 fn recover_any(value: i32) -> i32 {
     let loaded = try {
         fetch(value)
-    } catch error {
+    } catch error: Exception {
         0
     };
     return loaded;
 }
 
-fn main() -> i32 {
+class Application {
+    static fn main() -> i32 {
     return recover(0);
+}
 }

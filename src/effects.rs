@@ -137,6 +137,29 @@ impl Effects {
                     }
                     self.definitions.push((id, namespace.into(), f.clone()));
                 }
+                Item::Struct(structure) => {
+                    let owner = qual(namespace, &structure.name);
+                    for f in &structure.methods {
+                        attrs(
+                            &f.attributes,
+                            &format!("method '{}::{}'", owner, f.name),
+                            Some(&f.mode),
+                        )?;
+                        if self.ambiguous_methods.contains(&f.name) {
+                            continue;
+                        }
+                        if let Some(previous) = self.methods.get(&f.name) {
+                            if !same_contract(previous, &f.attributes) {
+                                self.methods.remove(&f.name);
+                                self.ambiguous_methods.insert(f.name.clone());
+                            }
+                        } else {
+                            self.methods.insert(f.name.clone(), f.attributes.clone());
+                        }
+                        self.definitions
+                            .push((qual(&owner, &f.name), namespace.into(), f.clone()));
+                    }
+                }
                 Item::Extern(f) => {
                     let id = qual(namespace, &f.name);
                     attrs(&f.attributes, &format!("extern '{id}'"), None)?;
@@ -1189,7 +1212,7 @@ pub fn validate(program: &ast::Program) -> Result<(), String> {
         if has(&function.attributes, "comptime") || has(&function.attributes, "comptime_assert") {
             if let Some(contract) = function.attributes.iter().find(|a| a.name == "effects") {
                 const RUNTIME_EFFECTS: &[&str] = &[
-                    "async", "throws", "unsafe", "io", "blocking", "alloc", "spawn", "cancel",
+                    "async", "raises", "unsafe", "io", "blocking", "alloc", "spawn", "cancel",
                 ];
                 if let Some(effect) = contract
                     .args

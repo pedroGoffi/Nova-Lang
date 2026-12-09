@@ -514,6 +514,7 @@ impl Lifter {
                         generics: vec![],
                         concept_bounds: vec![],
                         fields: captured_fields,
+                        methods: vec![],
                         attributes: vec![],
                         is_class: false,
                         parent: None,
@@ -701,6 +702,16 @@ impl Lifter {
                         .map(|p| (p.name.clone(), p.ty.clone()))
                         .collect();
                     self.statements(&mut function.body, &mut generated, &mut locals)?;
+                }
+                Item::Struct(structure) => {
+                    for method in &mut structure.methods {
+                        let mut locals = method
+                            .params
+                            .iter()
+                            .map(|p| (p.name.clone(), p.ty.clone()))
+                            .collect();
+                        self.statements(&mut method.body, &mut generated, &mut locals)?;
+                    }
                 }
                 Item::Impl(block) => {
                     for method in &mut block.methods {

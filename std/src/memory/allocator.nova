@@ -7,7 +7,7 @@ use std::memory::nonnull::NonNull;
 use std::core::option::Option;
 use std::error::result::Result;
 
-pub struct GlobalAllocator {}
+pub class GlobalAllocator {}
 
 pub fn global_allocator() -> GlobalAllocator { return GlobalAllocator::new(); }
 

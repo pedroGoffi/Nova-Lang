@@ -203,6 +203,11 @@ fn check_thread_callbacks(program: &ast::Program) -> Result<(), String> {
                     verify_items(items, &format!("{ns}{name}::"), funcs)?
                 }
                 Item::Function(f) => verify_stmts(&f.body, ns, funcs)?,
+                Item::Struct(structure) => {
+                    for method in &structure.methods {
+                        verify_stmts(&method.body, ns, funcs)?;
+                    }
+                }
                 Item::Impl(block) => {
                     for method in &block.methods {
                         verify_stmts(&method.body, ns, funcs)?;
@@ -232,6 +237,18 @@ fn rewrite_items(items: &[Item], namespace: &str, serial: &mut usize) -> Result<
                 &format!("{namespace}{}", function.name),
                 serial,
             )?),
+            Item::Struct(structure) => {
+                let mut next = structure.clone();
+                let owner = format!("{namespace}{}", structure.name);
+                next.methods = structure
+                    .methods
+                    .iter()
+                    .map(|function| {
+                        rewrite_function(function, &format!("{owner}::{}", function.name), serial)
+                    })
+                    .collect::<Result<Vec<_>, _>>()?;
+                Item::Struct(next)
+            }
             Item::Impl(block) => {
                 let mut next = block.clone();
                 let owner = format!("{namespace}{:?}", block.target);

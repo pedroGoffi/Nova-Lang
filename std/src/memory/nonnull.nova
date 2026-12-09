@@ -1,7 +1,7 @@
 use std::core::option::Option;
 use std::core::types::Size;
 
-pub struct NonNull<T> { pointer: *mut T }
+pub class NonNull<T> { pointer: *mut T }
 
 impl<T> NonNull<T> {
     [[unsafe]] static fn try_new(pointer: *mut T) -> Option<NonNull<T> > {

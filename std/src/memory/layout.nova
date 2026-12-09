@@ -2,7 +2,7 @@ use std::core::types::Size;
 use std::error::error::Error;
 use std::error::result::Result;
 
-pub struct Layout { size: Size, alignment: Size }
+pub class Layout { size: Size, alignment: Size }
 
 impl Layout {
     static fn try_new(size: Size, alignment: Size) -> Result<Layout,Error> {

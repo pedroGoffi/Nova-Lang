@@ -1,0 +1,39 @@
+use std::collections::vec::Vec;
+use std::text::string::String;
+use std::text::string::equals_text;
+use std::text::string::as_text;
+
+// Small deterministic service container for bootstrap-time bindings. Nova
+// handlers remain statically typed; the container records application services
+// and gives providers a Laravel-like registration seam.
+pub class Container {
+    bindings: Vec<String>
+}
+
+impl Container {
+    pub static fn new() -> Self {
+        return new Container { bindings: Vec::new::<String>() };
+    }
+
+    pub fn singleton(self: &mut Container, name: str) -> () {
+        if self.has(name) { return; }
+        self.bindings.push(String::from(name));
+        return;
+    }
+
+    pub fn bind(self: &mut Container, name: str) -> () {
+        self.singleton(name);
+        return;
+    }
+
+    pub fn has(self: &Container, name: str) -> bool {
+        let mut index: i64 = 0;
+        while index < self.bindings.len() as i64 {
+            if equals_text(as_text(self.bindings.get_ref(index)), name) { return true; }
+            index += 1;
+        }
+        return false;
+    }
+
+    pub fn count(self: &Container) -> i64 { return self.bindings.len() as i64; }
+}

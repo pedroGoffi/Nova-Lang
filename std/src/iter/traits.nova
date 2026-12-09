@@ -1,6 +1,8 @@
 #[builtin(iterator)]
 pub trait Iterator {
     type Item;
+    // Iteration is stateful by contract. The loop owns the iterator value and
+    // advances it through an exclusive borrow on every call.
     fn next(self: &mut Self) -> Option<Self::Item>;
 }
 
@@ -16,8 +18,17 @@ pub trait IterableMut {
     fn iter_mut(self: &mut Self) -> Self::Iter;
 }
 
+// Object-safe view used by dyn-trait examples and adapters that only need to
+// ask whether an iterator is exhausted. It deliberately stays separate from
+// the builtin Iterator::next protocol.
+pub trait IteratorView {
+    fn is_empty(self: &Self) -> bool;
+}
+
 // Consuming conversion remains a library trait. It is not recognized by the
-// compiler; `for` only sees the Iterator returned by this method.
+// compiler; `for` only sees the Iterator returned by this method. The optional
+// `iteratormut` on a for-loop requests a mutable borrow of the iterator while
+// using the same `Iterator::next(&mut Self)` protocol; it is not a second ABI.
 pub trait IntoIterator {
     type Item;
     type Iter;

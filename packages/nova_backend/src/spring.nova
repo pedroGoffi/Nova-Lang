@@ -1,0 +1,215 @@
+use std::introspection::meta::Function;
+use std::introspection::meta::Type;
+use super::application::Application;
+
+pub fn run(name: str, register: fn(&mut Application) -> (), start: bool, logs: bool) -> i32 {
+    let mut application = Application::configure(name);
+    application.logs(logs);
+    application.with_routes(register);
+    if !start {
+        println!("Nova Spring application {} configured", name);
+        return 0;
+    }
+    return application.start();
+}
+
+// Spring vocabulary, declared and expanded entirely in Nova. The compiler
+// only provides the generic typed AST bridge used by these processors.
+pub annotation SpringBootApplication(
+    name: str = "",
+    start: bool = true,
+    logs: bool = false
+) on class;
+
+pub annotation RestController(path: str = "") on class;
+pub annotation GetMapping(path: str) on function;
+pub annotation PostMapping(path: str) on function;
+pub annotation PutMapping(path: str) on function;
+pub annotation DeleteMapping(path: str) on function;
+
+pub annotation Service(name: str = "") on class;
+pub annotation Repository(name: str = "") on class;
+pub annotation Component(name: str = "", scope: str = "singleton") on class;
+pub annotation Configuration() on class;
+pub annotation Bean(name: str = "") on function;
+pub annotation Autowired() on field;
+pub annotation Qualifier(name: str) on field;
+pub annotation Value(expression: str) on field;
+pub annotation PostConstruct() on function;
+pub annotation PreDestroy() on function;
+
+// Marker processors deliberately consume lifecycle/DI annotations after the
+// type processor has inspected them. Their semantics remain framework-owned;
+// there is no compiler-side Spring registry.
+#[processor(Service)]
+fn consume_service(target: &mut Type, config: Service) -> () {}
+#[processor(Repository)]
+fn consume_repository(target: &mut Type, config: Repository) -> () {}
+#[processor(Component)]
+fn consume_component(target: &mut Type, config: Component) -> () {}
+#[processor(Configuration)]
+fn consume_configuration(target: &mut Type, config: Configuration) -> () {}
+#[processor(GetMapping)]
+fn consume_get_mapping(function: &mut Function, config: GetMapping) -> () {
+    function.body.wrap(quote { ${body} });
+}
+#[processor(PostMapping)]
+fn consume_post_mapping(function: &mut Function, config: PostMapping) -> () {
+    function.body.wrap(quote { ${body} });
+}
+#[processor(PutMapping)]
+fn consume_put_mapping(function: &mut Function, config: PutMapping) -> () {
+    function.body.wrap(quote { ${body} });
+}
+#[processor(DeleteMapping)]
+fn consume_delete_mapping(function: &mut Function, config: DeleteMapping) -> () {
+    function.body.wrap(quote { ${body} });
+}
+#[processor(Bean)]
+fn consume_bean(function: &mut Function, config: Bean) -> () {
+    function.body.wrap(quote { ${body} });
+}
+#[processor(PostConstruct)]
+fn consume_post_construct(function: &mut Function, config: PostConstruct) -> () {
+    function.body.wrap(quote { ${body} });
+}
+#[processor(PreDestroy)]
+fn consume_pre_destroy(function: &mut Function, config: PreDestroy) -> () {
+    function.body.wrap(quote { ${body} });
+}
+
+#[processor(RestController)]
+fn generate_controller_routes(
+    target: &mut Type,
+    config: RestController
+) -> std::introspection::meta::MetaDecl {
+    let prefix = if config.has_arg("path") {
+        config.string_arg("path")
+    } else {
+        ""
+    };
+    let mut body = std::introspection::meta::unit_expr();
+    let controller = std::introspection::meta::target_qualified_name(target);
+
+    for method in target.methods {
+        let mut mapped = false;
+        let mut verb = "";
+        let mut suffix = "";
+        if std::introspection::meta::method_has_annotation(method, "GetMapping") {
+            mapped = true;
+            verb = "get";
+            suffix = std::introspection::meta::method_annotation_string(method, "GetMapping", 0);
+        } else if std::introspection::meta::method_has_annotation(method, "PostMapping") {
+            mapped = true;
+            verb = "post";
+            suffix = std::introspection::meta::method_annotation_string(method, "PostMapping", 0);
+        } else if std::introspection::meta::method_has_annotation(method, "PutMapping") {
+            mapped = true;
+            verb = "put";
+            suffix = std::introspection::meta::method_annotation_string(method, "PutMapping", 0);
+        } else if std::introspection::meta::method_has_annotation(method, "DeleteMapping") {
+            mapped = true;
+            verb = "delete";
+            suffix = std::introspection::meta::method_annotation_string(method, "DeleteMapping", 0);
+        }
+        if mapped && std::introspection::meta::method_is_http_handler(method) {
+            let method_name = std::introspection::meta::method_name(method);
+            let full_path = format!("${prefix}${suffix}");
+            let handler = std::introspection::meta::path_expr(
+                format!("${controller}::${method_name}")
+            );
+            let call = std::introspection::meta::method_call2(
+                std::introspection::meta::variable("app"),
+                verb,
+                std::introspection::meta::str_expr(full_path),
+                handler
+            );
+            body = std::introspection::meta::sequence(body, call);
+        }
+    }
+
+    let mut implementation = std::introspection::meta::impl_for(target);
+    let mut register = std::introspection::meta::function(
+        "register_routes",
+        std::introspection::meta::unit_type(),
+        body
+    );
+    register = std::introspection::meta::parameter(
+        register,
+        "app",
+        std::introspection::meta::mutable_reference(
+            std::introspection::meta::type_named("nova_backend::application::Application")
+        )
+    );
+    register = std::introspection::meta::static_method(register);
+    implementation = std::introspection::meta::method(implementation, register);
+    return implementation;
+}
+
+#[processor(SpringBootApplication)]
+fn generate_boot_application(
+    target: &mut Type,
+    config: SpringBootApplication
+) -> std::introspection::meta::MetaDecl {
+    let application_name = if config.has_arg("name") {
+        config.string_arg("name")
+    } else {
+        std::introspection::meta::target_name(target)
+    };
+    let start = if config.has_arg("start") {
+        config.bool_arg("start")
+    } else {
+        true
+    };
+    let logs = if config.has_arg("logs") {
+        config.bool_arg("logs")
+    } else {
+        false
+    };
+    let owner = std::introspection::meta::target_name(target);
+
+    let mut registrations = std::introspection::meta::unit_expr();
+    for controller in std::introspection::meta::program_types(
+        std::introspection::meta::program(),
+        "RestController"
+    ) {
+        let controller_name = std::introspection::meta::target_qualified_name(controller);
+        let registration = std::introspection::meta::call(
+            format!("${controller_name}::register_routes"),
+            std::introspection::meta::variable("app")
+        );
+        registrations = std::introspection::meta::sequence(registrations, registration);
+    }
+
+    let mut implementation = std::introspection::meta::impl_for(target);
+    let mut register = std::introspection::meta::function(
+        "register_routes",
+        std::introspection::meta::unit_type(),
+        registrations
+    );
+    register = std::introspection::meta::parameter(
+        register,
+        "app",
+        std::introspection::meta::mutable_reference(
+            std::introspection::meta::type_named("nova_backend::application::Application")
+        )
+    );
+    register = std::introspection::meta::static_method(register);
+    implementation = std::introspection::meta::method(implementation, register);
+
+    let start_expression = std::introspection::meta::call4(
+        "nova_backend::spring::run",
+        std::introspection::meta::str_expr(application_name),
+        std::introspection::meta::path_expr(format!("${owner}::register_routes")),
+        std::introspection::meta::bool_expr(start),
+        std::introspection::meta::bool_expr(logs)
+    );
+    let mut main = std::introspection::meta::function(
+        "main",
+        std::introspection::meta::type_named("i32"),
+        start_expression
+    );
+    main = std::introspection::meta::static_method(main);
+    implementation = std::introspection::meta::method(implementation, main);
+    return implementation;
+}

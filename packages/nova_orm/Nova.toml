@@ -1,0 +1,9 @@
+[package]
+name = "nova_orm"
+version = "0.1.0"
+
+[dependencies]
+std = { builtin = "std" }
+
+[link]
+libraries = ["pq"]

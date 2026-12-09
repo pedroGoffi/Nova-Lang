@@ -1,4 +1,4 @@
-pub struct Pair<A,B> {
+pub class Pair<A,B> {
     pub first: A,
     pub second: B,
 }
@@ -9,7 +9,7 @@ impl<A,B> Pair<A,B> {
     }
 }
 
-pub struct Triple<A,B,C> {
+pub class Triple<A,B,C> {
     pub first: A,
     pub second: B,
     pub third: C,

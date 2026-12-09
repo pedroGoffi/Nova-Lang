@@ -2,3 +2,4 @@ pub typedef Handle = u64;
 pub typedef Size = u64;
 pub typedef Word = u64;
 pub typedef Millis = u64;
+pub typedef Micros = u64;

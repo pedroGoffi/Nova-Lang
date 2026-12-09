@@ -17,7 +17,7 @@ use std::system::traits::ProcessControl;
 // host shell, just like C/C++ system(). Do not concatenate untrusted input.
 pub class Command { value: str, arguments: std::text::string::String }
 
-pub struct Output { exit_status: ExitCode, captured_stdout: std::text::string::String }
+pub class Output { exit_status: ExitCode, captured_stdout: std::text::string::String }
 
 impl Output {
     fn status(self: &Output) -> ExitCode { return ExitCode::new(self.exit_status.value()); }
